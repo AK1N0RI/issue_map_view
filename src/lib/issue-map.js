@@ -360,6 +360,81 @@ function formatRatedText(value) {
   return changes.length === 1 ? `${changes[0][1]} (${text})` : text;
 }
 
+// A value counts as a number only when nothing after it changes its meaning, as "2-3", "2.5", or "50%" would.
+// "8 -> 3" is also rejected, because the leading value is the one before the change.
+function getLeadingInteger(text) {
+  if (/^\s*\d+\s*(?:[(（][^)）]*[)）])?\s*(?:-+>|=+>|→|⇒)/.test(text)) {
+    return null;
+  }
+  const match = text.trim().match(/^(\d+)(?=\s*(?:$|[(（]|[.,:;、。：–—-](?!\s*\d)))/);
+  return match ? Number(match[1]) : null;
+}
+
+function getRating(value) {
+  const rating = getLeadingInteger(formatRatedText(value));
+  return rating >= 1 && rating <= 10 ? rating : null;
+}
+
+function calculateRpn(severity, occurrence, detection) {
+  const ratings = [severity, occurrence, detection].map(getRating);
+  return ratings.includes(null) ? null : ratings.reduce((product, rating) => product * rating, 1);
+}
+
+// Compares the recorded RPN with the product of the ratings expected after the Countermeasure.
+function checkCountermeasureRpn({ effectImpact, effectOccurrence, effectDetection, rpn }) {
+  const calculated = calculateRpn(effectImpact, effectOccurrence, effectDetection);
+  const recorded = getLeadingInteger(String(rpn ?? ''));
+  return {
+    calculated,
+    isMismatch: calculated !== null && recorded !== null && calculated !== recorded,
+  };
+}
+
+const ISSUE_MAP_ROW_CHECKS = {
+  noCountermeasure: ({ analysisIssue, countermeasureIssue }) => (
+    Boolean(analysisIssue) && !countermeasureIssue
+  ),
+  noPullRequest: ({ pullRequest }) => !pullRequest,
+  ratingProblem: ({ analysisIssue, countermeasureIssue }) => {
+    const analysis = analysisIssue?.parsed;
+    return Boolean(
+      (analysis
+        && calculateRpn(analysis.severity, analysis.occurrence, analysis.detection) === null)
+      || (countermeasureIssue && checkCountermeasureRpn(countermeasureIssue.parsed).isMismatch)
+    );
+  },
+};
+
+function countIssueMapRowChecks(rows) {
+  return Object.fromEntries(Object.entries(ISSUE_MAP_ROW_CHECKS)
+    .map(([name, check]) => [name, rows.filter(check).length]));
+}
+
+function filterIssueMapRows(rows, { keyword = '', checks = [] } = {}) {
+  const words = keyword.toLowerCase().split(/\s+/).filter(Boolean);
+  return rows.filter((row) => {
+    if (!checks.every((name) => ISSUE_MAP_ROW_CHECKS[name](row))) {
+      return false;
+    }
+    const analysis = row.analysisIssue?.parsed;
+    const countermeasure = row.countermeasureIssue?.parsed;
+    const calculatedRpns = [
+      analysis && calculateRpn(analysis.severity, analysis.occurrence, analysis.detection),
+      countermeasure && checkCountermeasureRpn(countermeasure).calculated,
+    ].filter(Boolean);
+    const text = [row.analysisIssue, row.countermeasureIssue, row.pullRequest]
+      .filter(Boolean)
+      .flatMap((item) => [`#${item.number}`, item.title, ...Object.values(item.parsed || {})])
+      .concat(calculatedRpns)
+      .join('\n')
+      .toLowerCase();
+    // "#2" must not match "#20".
+    return words.every((word) => (/^#\d+$/.test(word)
+      ? new RegExp(`${word}(?!\\d)`).test(text)
+      : text.includes(word)));
+  });
+}
+
 function buildIssueMapRows(analysisIssues, countermeasureIssues, pullRequests, repoContext = null) {
   const analysisByNumber = new Map(analysisIssues.map((issue) => [issue.number, issue]));
   const countermeasureByNumber = new Map(countermeasureIssues.map((issue) => [issue.number, issue]));
@@ -459,5 +534,9 @@ export {
   addPullRequestIssueReferences,
   buildIssueMapRows,
   formatRatedText,
+  calculateRpn,
+  checkCountermeasureRpn,
+  countIssueMapRowChecks,
+  filterIssueMapRows,
   getRepoContextFromPath,
 };

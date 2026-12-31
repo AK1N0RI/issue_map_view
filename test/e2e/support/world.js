@@ -199,7 +199,9 @@ class IssueMapWorld {
             }
             if (message.type === 'FETCH_REPOSITORY_PULL_REQUESTS') {
               state().pullRequestFetchCount += 1;
-              return { ok: true, pullRequests: state().pullRequests };
+              return state().pullRequestsError
+                ? { ok: false, error: state().pullRequestsError }
+                : { ok: true, pullRequests: state().pullRequests };
             }
             if (message.type === 'FETCH_ISSUE_DETAILS') {
               const issue = [...state().analysisIssues, ...state().countermeasureIssues]

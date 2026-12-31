@@ -5,6 +5,10 @@ import {
   parseFailureAnalysis,
   parseCountermeasure,
   formatRatedText,
+  calculateRpn,
+  checkCountermeasureRpn,
+  countIssueMapRowChecks,
+  filterIssueMapRows,
   buildIssueCreateUrl,
   buildIssueCreateApiRequest,
   addFailureAnalysisIssueReference,
@@ -718,4 +722,51 @@ test('keeps effect text as written when it has no single clear rating', () => {
     assert.equal(formatRatedText(text), text);
   }
   assert.equal(formatRatedText(7), '7');
+});
+
+test('calculates RPN only from whole-number ratings between 1 and 10', () => {
+  assert.equal(calculateRpn(9, 7, 3), 189);
+  assert.equal(calculateRpn('7 (rated moderate-high)', '3: low', '10 - hard to detect'), 210);
+  assert.equal(calculateRpn('Severity drops from 9 to 5.', 2, 2), 20);
+  for (const value of ['', undefined, 0, 11, 2.5, -3, '2-3', '2 – 3', '50%', '8/10', '5 hours', '1,000', 'high', '8 -> 3', '8->3', '8 → 3', '8 (High) → 3 (Low)']) {
+    assert.equal(calculateRpn(value, 2, 2), null, String(value));
+  }
+});
+
+test('reports a recorded Countermeasure RPN that does not match its ratings', () => {
+  const ratings = { effectImpact: '5', effectOccurrence: 2, effectDetection: 2 };
+  const check = (rpn, changes = {}) => checkCountermeasureRpn({ ...ratings, rpn, ...changes });
+  assert.deepEqual(check(20), { calculated: 20, isMismatch: false });
+  assert.deepEqual(check('20 (Severity 5 × Occurrence 2 × Detection 2)'), { calculated: 20, isMismatch: false });
+  assert.deepEqual(check(60), { calculated: 20, isMismatch: true });
+  assert.deepEqual(check(''), { calculated: 20, isMismatch: false });
+  assert.deepEqual(check('32 -> 12'), { calculated: 20, isMismatch: false });
+  assert.deepEqual(check('5 × 2 × 2'), { calculated: 20, isMismatch: false });
+  assert.deepEqual(check(189, { effectImpact: 'the system continues operating' }), { calculated: null, isMismatch: false });
+});
+
+test('counts and filters map rows by review checks and keywords', () => {
+  const analysis = (number, severity) => ({
+    number, title: `FA ${number}`, parsed: { failureMode: 'Motor Lock', severity, occurrence: 2, detection: 2 },
+  });
+  const countermeasure = (number, rpn) => ({
+    number, title: `CM ${number}`, parsed: { content: 'Thermal fuse', effectImpact: '5', effectOccurrence: 2, effectDetection: 2, rpn },
+  });
+  const rows = [
+    { analysisIssue: analysis(1, 9), countermeasureIssue: countermeasure(10, 20), pullRequest: { number: 20, title: 'Add fuse' } },
+    { analysisIssue: analysis(2, ''), countermeasureIssue: null, pullRequest: null },
+    { analysisIssue: analysis(3, 9), countermeasureIssue: countermeasure(11, 60), pullRequest: null },
+    { analysisIssue: null, countermeasureIssue: countermeasure(12, 20), pullRequest: null },
+  ];
+  const find = (filters) => filterIssueMapRows(rows, filters).map((row) => rows.indexOf(row));
+
+  assert.deepEqual(countIssueMapRowChecks(rows), { noCountermeasure: 1, noPullRequest: 3, ratingProblem: 2 });
+  assert.deepEqual(find(), [0, 1, 2, 3]);
+  assert.deepEqual(find({ checks: ['noCountermeasure'] }), [1]);
+  assert.deepEqual(find({ checks: ['noPullRequest', 'ratingProblem'] }), [1, 2]);
+  assert.deepEqual(find({ keyword: ' motor  FUSE ' }), [0, 2]);
+  assert.deepEqual(find({ keyword: '#12' }), [3]);
+  assert.deepEqual(find({ keyword: '#1' }), [0]);
+  assert.deepEqual(find({ keyword: '36' }), [0, 2]);
+  assert.deepEqual(find({ keyword: 'missing' }), []);
 });

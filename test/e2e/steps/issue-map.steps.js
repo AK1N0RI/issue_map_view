@@ -414,8 +414,78 @@ Then('no drawer is open and the page can scroll', async function () {
 });
 
 Then(/^the (Failure Analysis|Countermeasure) numbers are listed as "([^"]*)"$/, async function (issueType, expected) {
-  const cellSelector = issueType === 'Countermeasure' ? 'td:nth-child(11)' : 'td:first-child';
+  const cellSelector = issueType === 'Countermeasure' ? 'td:nth-child(12)' : 'td:first-child';
   const numbers = await this.page.locator(`#issue-map-view-table tbody tr > ${cellSelector}`)
     .allTextContents();
   assert.equal(numbers.join(', '), expected);
+});
+
+Given('the repository has rows to review before a design review', function () {
+  const analysis = (number, severity) => createIssue(number, `Failure Analysis ${number}`, 'failure_analysis',
+    `### failure analysis\n* Failure Mode: Failure mode ${number}\n* Severity: ${severity}\n* Occurrence: 6\n* Detection: 3`);
+  const countermeasure = (number, analysisNumber, rpn) => createIssue(number, `Countermeasure ${number}`, 'countermeasure',
+    `### countermeasure\n* Content: Content ${number}\n* Effect(Effect): 5\n* Effect(Occurrence): 2\n* Effect(Detection): 2\n* RPN: ${rpn}\n\nRelated failure analysis: #${analysisNumber}`);
+  this.fixtures.analysisIssues = [analysis(2, 8), analysis(3, 8), analysis(4, '')];
+  this.fixtures.countermeasureIssues = [countermeasure(10, 2, 60), countermeasure(11, 3, 20)];
+  this.fixtures.pullRequests = [];
+});
+
+Then('the RPN cells of Failure Analysis {int} are {string} and {string}', async function (number, before, after) {
+  const row = this.page.locator('#issue-map-view-table tbody tr')
+    .filter({ has: this.page.getByRole('link', { name: `(#${number})` }) });
+  await row.waitFor();
+  assert.deepEqual(await row.locator('td').evaluateAll((cells) => [cells[10], cells[16]]
+    .map((cell) => cell.textContent)), [before, after]);
+});
+
+Then('the filters show {string}', async function (expected) {
+  const labels = this.page.getByRole('group', { name: 'Filter Issues Map rows' }).locator('label');
+  await labels.first().waitFor();
+  assert.equal((await labels.allTextContents()).join(', '), expected);
+});
+
+When('I filter by {string}', async function (label) {
+  await this.page.getByRole('checkbox', { name: label }).check();
+});
+
+When('I enter the filter keyword {string}', async function (keyword) {
+  await this.page.getByRole('searchbox', { name: 'Filter by keyword or issue number' }).fill(keyword);
+});
+
+Then('the filter result is {string}', async function (expected) {
+  await this.page.getByText(expected, { exact: true }).waitFor();
+});
+
+Then('the map body shows {string}', async function (expected) {
+  assert.equal(await this.page.locator('#issue-map-view-table tbody').textContent(), expected);
+});
+
+Given('listing pull requests fails', function () {
+  this.fixtures.pullRequestsError = 'Service unavailable';
+});
+
+Then('the {string} filter is disabled', async function (label) {
+  assert.equal(await this.page.getByRole('checkbox', { name: label }).isDisabled(), true);
+});
+
+When('I open the Issues Map without waiting for the summary', async function () {
+  await this.openIssueMap({ waitForLoad: false });
+});
+
+Given('the repository has no issues in the loaded map', function () {
+  this.fixtures.analysisIssues = [];
+  this.fixtures.countermeasureIssues = [];
+  this.fixtures.pullRequests = [{ number: 20, title: 'Add fuse', body: '', state: 'open', html_url: 'https://github.com/octo-org/demo-repo/pull/20' }];
+});
+
+When('a pull request is linked from the empty map', async function () {
+  await this.page.evaluate(() => {
+    const map = [...document.querySelectorAll('*')].find((element) => element.updatePullRequest);
+    map.updatePullRequest(window.__issueMapTestState.pullRequests[0]);
+  });
+});
+
+Then('the map filters are hidden', async function () {
+  assert.equal(await this.page.getByRole('group', { name: 'Filter Issues Map rows' }).count(), 0);
+  assert.equal(await this.page.getByText('No rows match the filters.').count(), 0);
 });

@@ -1103,12 +1103,45 @@ function createIssueMapPage() {
     });
   };
 
+  const filterBar = document.createElement('div');
+  filterBar.setAttribute('role', 'group');
+  filterBar.setAttribute('aria-label', 'Filter Issues Map rows');
+  const setFilterBarVisible = (isVisible) => {
+    filterBar.style.cssText = `display: ${isVisible ? 'flex' : 'none'}; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 12px;`;
+  };
+  setFilterBarVisible(false);
+  const filterKeyword = document.createElement('input');
+  filterKeyword.type = 'search';
+  filterKeyword.placeholder = 'Filter by keyword or #number';
+  filterKeyword.setAttribute('aria-label', 'Filter by keyword or issue number');
+  filterKeyword.className = 'form-control input-sm';
+  filterKeyword.style.cssText = 'width: 220px; font-size: 12px;';
+  const filterChecks = [
+    ['noCountermeasure', 'No countermeasure', 'Failure Analyses without a linked Countermeasure'],
+    ['noPullRequest', 'No PR', 'Rows without a linked pull request'],
+    ['ratingProblem', 'Rating problems', 'Severity, Occurrence, or Detection is missing or not a whole number from 1 to 10, or the Countermeasure RPN does not match its ratings'],
+  ].map(([name, label, description]) => {
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.style.cssText = 'margin: 0 4px 0 0; vertical-align: middle;';
+    const text = document.createElement('span');
+    const checkLabel = document.createElement('label');
+    checkLabel.title = description;
+    checkLabel.style.cssText = 'font-size: 12px; font-weight: 400; cursor: pointer;';
+    checkLabel.append(checkbox, text);
+    return { name, label, checkbox, text, checkLabel };
+  });
+  const filterResult = document.createElement('span');
+  filterResult.setAttribute('aria-live', 'polite');
+  filterResult.style.cssText = 'color: var(--fgColor-muted, #656d76); font-size: 12px;';
+  filterBar.append(filterKeyword, ...filterChecks.map(({ checkLabel }) => checkLabel), filterResult);
+
   const tableWrapper = document.createElement('div');
   tableWrapper.style.cssText = 'overflow-x: auto; border: 1px solid var(--borderColor-default, #d1d9e0); border-radius: 6px; background-color: var(--bgColor-default, #fff);';
   const table = document.createElement('table');
-  table.style.cssText = 'border-collapse: collapse; width: 1700px; min-width: 1700px; table-layout: fixed; color: inherit; font: inherit;';
+  table.style.cssText = 'border-collapse: collapse; width: 1800px; min-width: 1800px; table-layout: fixed; color: inherit; font: inherit;';
   const columnGroup = document.createElement('colgroup');
-  for (let index = 0; index < 17; index += 1) {
+  for (let index = 0; index < 18; index += 1) {
     const column = document.createElement('col');
     column.style.width = '100px';
     columnGroup.appendChild(column);
@@ -1121,7 +1154,7 @@ function createIssueMapPage() {
   analysisNumberHeader.rowSpan = 2;
   const analysisHeader = document.createElement('th');
   analysisHeader.textContent = 'Failure Analysis';
-  analysisHeader.colSpan = 9;
+  analysisHeader.colSpan = 10;
   const countermeasureNumberHeader = document.createElement('th');
   countermeasureNumberHeader.textContent = 'Countermeasure Number';
   countermeasureNumberHeader.rowSpan = 2;
@@ -1142,7 +1175,7 @@ function createIssueMapPage() {
   const columns = document.createElement('tr');
   const columnNames = [
     'Failure Mode', 'Failure Cause', 'Failure Classification', 'Preventive Measure',
-    'Detection Method', 'Effect', 'Severity', 'Occurrence', 'Detection',
+    'Detection Method', 'Effect', 'Severity', 'Occurrence', 'Detection', 'RPN',
     'Content', 'Effect(Effect)', 'Effect(Occurrence)', 'Effect(Detection)',
     'RPN',
   ];
@@ -1160,7 +1193,7 @@ function createIssueMapPage() {
   const body = document.createElement('tbody');
   const initialRow = document.createElement('tr');
   const initialCell = document.createElement('td');
-  initialCell.colSpan = 17;
+  initialCell.colSpan = 18;
   initialCell.textContent = 'Loading...';
   initialCell.style.cssText = 'padding: 16px; text-align: center; color: var(--fgColor-muted, #656d76);';
   initialRow.appendChild(initialCell);
@@ -1178,7 +1211,37 @@ function createIssueMapPage() {
     cell.appendChild(content);
   };
 
+  let renderedRows = [];
+  let pullRequestsUnavailable = false;
+  const applyFilters = () => {
+    const visibleRows = new Set(currentUtilities.filterIssueMapRows(
+      renderedRows.map(({ issuePair }) => issuePair),
+      {
+        keyword: filterKeyword.value,
+        checks: filterChecks.filter(({ checkbox }) => checkbox.checked && !checkbox.disabled).map(({ name }) => name),
+      }
+    ));
+    filterResult.textContent = `Showing ${visibleRows.size} of ${renderedRows.length} rows`;
+    if (visibleRows.size > 0) {
+      body.replaceChildren(...renderedRows
+        .filter(({ issuePair }) => visibleRows.has(issuePair)).map(({ row }) => row));
+      return;
+    }
+    const noMatchRow = document.createElement('tr');
+    const noMatchCell = document.createElement('td');
+    noMatchCell.colSpan = 18;
+    noMatchCell.textContent = 'No rows match the filters.';
+    noMatchCell.style.cssText = 'padding: 16px; color: var(--fgColor-muted, #656d76);';
+    noMatchRow.appendChild(noMatchCell);
+    body.replaceChildren(noMatchRow);
+  };
+  filterKeyword.addEventListener('input', applyFilters);
+  for (const { checkbox } of filterChecks) {
+    checkbox.addEventListener('change', applyFilters);
+  }
+
   const renderEmptyState = async (utilities) => {
+    setFilterBarVisible(false);
     warning.hidden = true;
     const row = document.createElement('tr');
     const appendNumberCell = () => {
@@ -1209,7 +1272,7 @@ function createIssueMapPage() {
       row.appendChild(cell);
     };
     appendNumberCell();
-    appendEmptyCategoryCell('No failure analyses.', ISSUE_MAP_TYPES.FAILURE_ANALYSIS, 9);
+    appendEmptyCategoryCell('No failure analyses.', ISSUE_MAP_TYPES.FAILURE_ANALYSIS, 10);
     appendNumberCell();
     appendEmptyCategoryCell('No countermeasures.', ISSUE_MAP_TYPES.COUNTERMEASURE, 5);
     const pullRequestCell = document.createElement('td');
@@ -1258,7 +1321,7 @@ function createIssueMapPage() {
 
   const createEmptyCategoryCell = (type, message, utilities, relatedAnalysisIssue = null) => {
     const cell = document.createElement('td');
-    cell.colSpan = type === ISSUE_MAP_TYPES.FAILURE_ANALYSIS ? 9 : 5;
+    cell.colSpan = type === ISSUE_MAP_TYPES.FAILURE_ANALYSIS ? 10 : 5;
     cell.style.cssText = 'padding: 8px; border: 1px solid var(--borderColor-default, #d1d9e0); vertical-align: top;';
     const text = document.createElement('div');
     text.textContent = message;
@@ -1295,7 +1358,8 @@ function createIssueMapPage() {
         .filter((issue) => references.has(issue.number)).length > 1;
     });
 
-    for (const { analysisIssue, countermeasureIssue, pullRequest } of issuePairs) {
+    for (const issuePair of issuePairs) {
+      const { analysisIssue, countermeasureIssue, pullRequest } = issuePair;
       const row = document.createElement('tr');
       const createIssueNumberCell = (issue) => {
         const numberCell = document.createElement('td');
@@ -1327,7 +1391,8 @@ function createIssueMapPage() {
       const analysisValues = analysis
         ? [analysis.failureMode, analysis.failureCause, analysis.failureCategory,
             analysis.prevention, analysis.detectionMethod, analysis.effect,
-            analysis.severity, analysis.occurrence, analysis.detection]
+            analysis.severity, analysis.occurrence, analysis.detection,
+            utilities.calculateRpn(analysis.severity, analysis.occurrence, analysis.detection)]
         : null;
       if (analysisValues) {
         for (const value of analysisValues) {
@@ -1345,7 +1410,7 @@ function createIssueMapPage() {
           ));
         } else {
           const emptyAnalysisCell = document.createElement('td');
-          emptyAnalysisCell.colSpan = 9;
+          emptyAnalysisCell.colSpan = 10;
           emptyAnalysisCell.style.cssText = 'padding: 8px; border: 1px solid var(--borderColor-default, #d1d9e0); color: var(--fgColor-muted, #656d76); vertical-align: top;';
           emptyAnalysisCell.textContent = 'No linked failure analysis.';
           row.appendChild(emptyAnalysisCell);
@@ -1353,12 +1418,15 @@ function createIssueMapPage() {
       }
 
       row.appendChild(createIssueNumberCell(countermeasureIssue));
+      const rpnCheck = countermeasure && utilities.checkCountermeasureRpn(countermeasure);
       const countermeasureValues = countermeasure
         ? [countermeasure.content,
             utilities.formatRatedText(countermeasure.effectImpact),
             utilities.formatRatedText(countermeasure.effectOccurrence),
             utilities.formatRatedText(countermeasure.effectDetection),
-            countermeasure.rpn]
+            countermeasure.rpn === '' && rpnCheck.calculated !== null
+              ? `${rpnCheck.calculated} (calculated)`
+              : countermeasure.rpn]
         : null;
       if (countermeasureValues) {
         for (const value of countermeasureValues) {
@@ -1366,6 +1434,13 @@ function createIssueMapPage() {
           cell.style.cssText = 'box-sizing: border-box; padding: 8px; border: 1px solid var(--borderColor-default, #d1d9e0); background-color: var(--bgColor-default, #fff); color: var(--fgColor-default, #1f2328); font-size: 9.33px; vertical-align: top;';
           appendCellText(cell, value);
           row.appendChild(cell);
+        }
+        if (rpnCheck.isMismatch) {
+          const rpnWarning = document.createElement('div');
+          rpnWarning.textContent = `⚠ Calculated: ${rpnCheck.calculated}`;
+          rpnWarning.title = 'The RPN in the issue does not match Effect(Effect) × Effect(Occurrence) × Effect(Detection).';
+          rpnWarning.style.cssText = 'margin-top: 4px; color: var(--fgColor-attention, #9a6700); font-weight: 600;';
+          row.lastElementChild.appendChild(rpnWarning);
         }
       } else {
         row.appendChild(createEmptyCategoryCell(
@@ -1403,9 +1478,17 @@ function createIssueMapPage() {
         pullRequestCell.append(createPullRequest, linkPullRequest);
       }
       row.appendChild(pullRequestCell);
-      rows.push(row);
+      rows.push({ issuePair, row });
     }
-    body.replaceChildren(...rows);
+    renderedRows = rows;
+    const counts = utilities.countIssueMapRowChecks(issuePairs);
+    for (const { name, label, checkbox, text } of filterChecks) {
+      // Without pull request data, every row would look as if it had no pull request.
+      checkbox.disabled = name === 'noPullRequest' && pullRequestsUnavailable;
+      text.textContent = `${label} (${checkbox.disabled ? 'unavailable' : counts[name]})`;
+    }
+    setFilterBarVisible(true);
+    applyFilters();
   };
 
   let currentAnalysisIssues = [];
@@ -1450,6 +1533,7 @@ function createIssueMapPage() {
       currentAnalysisIssues = analysisIssues;
       currentCountermeasureIssues = countermeasureIssues;
       currentPullRequests = pullRequests;
+      pullRequestsUnavailable = Boolean(pullRequestsResult.error);
       currentUtilities = utilities;
       if (analysisIssues.length === 0 && countermeasureIssues.length === 0) {
         await renderEmptyState(utilities);
@@ -1461,9 +1545,10 @@ function createIssueMapPage() {
         : `${analysisIssues.length} failure analyses, ${countermeasureIssues.length} countermeasures, ${pullRequests.length} pull requests`;
     } catch (error) {
       statusMessage.textContent = `Could not load issues: ${error.message}`;
+      setFilterBarVisible(false);
       const errorRow = document.createElement('tr');
       const errorCell = document.createElement('td');
-      errorCell.colSpan = 17;
+      errorCell.colSpan = 18;
       errorCell.textContent = statusMessage.textContent;
       errorCell.style.cssText = 'padding: 16px; color: var(--fgColor-danger, #cf222e); text-align: center;';
       errorRow.appendChild(errorCell);
@@ -1486,12 +1571,16 @@ function createIssueMapPage() {
       ...currentPullRequests.filter((item) => item.number !== pullRequest.number),
       pullRequest,
     ];
-    renderIssues(
-      currentAnalysisIssues,
-      currentCountermeasureIssues,
-      currentPullRequests,
-      currentUtilities
-    );
+    if (currentAnalysisIssues.length === 0 && currentCountermeasureIssues.length === 0) {
+      renderEmptyState(currentUtilities);
+    } else {
+      renderIssues(
+        currentAnalysisIssues,
+        currentCountermeasureIssues,
+        currentPullRequests,
+        currentUtilities
+      );
+    }
     statusMessage.textContent = `${currentAnalysisIssues.length} failure analyses, ${currentCountermeasureIssues.length} countermeasures, ${currentPullRequests.length} pull requests`;
   };
   wrapper.updateIssue = (issue) => {
@@ -1549,7 +1638,7 @@ function createIssueMapPage() {
     }
     statusMessage.textContent = `${currentAnalysisIssues.length} failure analyses, ${currentCountermeasureIssues.length} countermeasures, ${currentPullRequests.length} pull requests`;
   };
-  wrapper.append(heading, warning, toolbar, tableWrapper);
+  wrapper.append(heading, warning, toolbar, filterBar, tableWrapper);
   wrapper.loadIssues = loadIssues;
   wrapper.loading = false;
   wrapper.loaded = false;

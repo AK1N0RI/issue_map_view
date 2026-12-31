@@ -196,3 +196,40 @@ Feature: GitHub Issues Map
     And I save without changing the projects
     Then the map shows an issue titled "Updated countermeasure"
     And the Countermeasure numbers are listed as "#10, #11"
+
+  Scenario: Compare RPN before and after a Countermeasure and flag a mismatch
+    Given the repository has rows to review before a design review
+    When I open the Issues Map
+    Then the RPN cells of Failure Analysis 2 are "144" and "60⚠ Calculated: 20"
+    And the RPN cells of Failure Analysis 3 are "144" and "20"
+
+  Scenario: Filter rows that need attention and keep the filter after an edit
+    Given the repository has rows to review before a design review
+    When I open the Issues Map
+    Then the filters show "No countermeasure (1), No PR (3), Rating problems (2)"
+    When I filter by "Rating problems"
+    Then the Failure Analysis numbers are listed as "#2, #4"
+    And the filter result is "Showing 2 of 3 rows"
+    When I filter by "No countermeasure"
+    Then the Failure Analysis numbers are listed as "#4"
+    When I open issue 4 from its number link
+    And I change the issue title to "Updated analysis"
+    And I save without changing the projects
+    Then the map shows an issue titled "Updated analysis"
+    And the filter result is "Showing 1 of 3 rows"
+    When I enter the filter keyword "no such text"
+    Then the map body shows "No rows match the filters."
+    And the filter result is "Showing 0 of 3 rows"
+
+  Scenario: Do not report missing pull requests when they could not be loaded
+    Given the repository has rows to review before a design review
+    And listing pull requests fails
+    When I open the Issues Map without waiting for the summary
+    Then the filters show "No countermeasure (1), No PR (unavailable), Rating problems (2)"
+    And the "No PR" filter is disabled
+
+  Scenario: Keep the empty state when a pull request is linked before the map refreshes
+    Given the repository has no issues in the loaded map
+    When I open the Issues Map
+    And a pull request is linked from the empty map
+    Then the map filters are hidden
