@@ -10,7 +10,7 @@ Items marked with `*` describe external behavior. Items marked with `**` describ
 * Selecting Issues Map displays it as a standalone view while preserving repository navigation; it is not appended below the existing repository page.
 * Browser back and forward navigation returns to the previous view, and opening the URL directly displays the same view.
 * **Use a Manifest V3 content script to modify the GitHub DOM.**
-* **Find the repository navigation containing Code, Issues, and Pull requests, then insert an Issues Map link between Issues and Pull requests.**
+* **Find the repository navigation containing Code, Issues, and Pull requests, then insert an Issues Map link between Issues and Pull requests. Support tabs rendered as list items or as direct children, and compare repository paths without regard to letter case.**
 * **Use the existing tab role and link styling, avoid duplicate menu items by ID, and use a MutationObserver if the navigation is not ready at initial render.**
 * The menu and Issues Map view follow GitHub's repository navigation, page, and footer styles. Use a table-like icon; do not override the menu's text color, background, or border. GitHub's default selected state is used.
 * Selecting the menu navigates to the `#issue-map-view` route, hides the original repository content, and retains repository navigation and GitHub's shared layout.

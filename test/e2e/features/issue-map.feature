@@ -34,6 +34,35 @@ Feature: GitHub Issues Map
     When the content script is loaded there with the Issues Map route active
     Then the Issues Map tab and view are not displayed
 
+  Scenario: Insert the tab between Issues and Pull requests in direct-child navigation
+    Given the repository has no labeled issues or pull requests
+    When I open the Issues Map
+    Then the repository navigation tabs are "Code, Issues, Issues Map, Pull requests"
+
+  Scenario: Insert the tab between Issues and Pull requests in list navigation
+    Given GitHub renders the repository navigation as a list
+    And the repository has no labeled issues or pull requests
+    When I open the Issues Map
+    Then the repository navigation tabs are "Code, Issues, Issues Map, Pull requests, Actions"
+    And the Issues Map tab is styled like the other tabs
+    And only the "Issues Map" tab is selected
+    When I go back to the repository page
+    Then the repository content is visible and the Issues Map is closed
+    And only the "Code" tab is selected
+
+  Scenario Outline: Display the Issues Map when the URL uses different letter case
+    Given GitHub renders the repository navigation as a list
+    And the repository URL is "<path>"
+    And the repository has Failure Analysis issue 2 and Countermeasure issue 10 linked to it
+    And pull request 20 references issues 2 and 10
+    When I open the Issues Map
+    Then the Failure Analysis, Countermeasure, and pull request are shown in one row
+
+    Examples:
+      | path                |
+      | /Octo-Org/demo-repo |
+      | /octo-org/Demo-Repo |
+
   Scenario: Expand one pull request into each issue combination
     Given the repository has Failure Analyses 2 and 4 and Countermeasure 10 linked to both
     And pull request 20 references issues 2, 4, and 10

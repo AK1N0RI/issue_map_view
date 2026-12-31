@@ -86,6 +86,14 @@ Given('pull request {int} has no issue references', function (pullRequestNumber)
   this.setUnlinkedPullRequest(pullRequestNumber);
 });
 
+Given('GitHub renders the repository navigation as a list', function () {
+  this.useListNavigation = true;
+});
+
+Given('the repository URL is {string}', function (repositoryPath) {
+  this.repositoryPath = repositoryPath;
+});
+
 When('I open the Issues Map', async function () {
   await this.openIssueMap();
 });
@@ -188,6 +196,24 @@ Then('the one-to-one relationship warning is hidden', async function () {
 Then('the repository content is visible and the Issues Map is closed', async function () {
   await this.page.locator('#repository-content').waitFor({ state: 'visible' });
   assert.equal(await this.page.locator('#issue-map-view-table').count(), 0);
+});
+
+Then('the repository navigation tabs are {string}', async function (names) {
+  // Wait for a mutation-triggered update before checking that the tab is not duplicated.
+  await this.page.evaluate(() => document.body.appendChild(document.createElement('div')));
+  const texts = await this.page.locator('nav a').allTextContents();
+  assert.deepEqual(texts.map((text) => text.trim()), names.split(', '));
+});
+
+Then('only the {string} tab is selected', async function (name) {
+  const selected = await this.page.locator('nav a[aria-current]').allTextContents();
+  assert.deepEqual(selected.map((text) => text.trim()), [name]);
+});
+
+Then('the Issues Map tab is styled like the other tabs', async function () {
+  const tab = this.page.getByRole('tab', { name: 'Issues Map' });
+  assert.equal(await tab.evaluate((link) => link.classList.contains('nav-link')), true);
+  assert.equal(await tab.evaluate((link) => link.parentElement.className), 'nav-item');
 });
 
 Then('the Issues Map tab and view are not displayed', async function () {

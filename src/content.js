@@ -4,6 +4,8 @@ const ISSUE_MAP_TYPES = {
 };
 
 const ISSUE_MAP_MENU_ID = 'issue-map-menu-button';
+const ISSUE_MAP_MENU_ITEM_ATTRIBUTE = 'data-issue-map-menu-item';
+const SAVED_CURRENT_ATTRIBUTE = 'data-issue-map-saved-current';
 const ISSUE_MAP_TABLE_ID = 'issue-map-view-table';
 const ISSUE_MAP_ROUTE_HASH = '#issue-map-view';
 const issueMapUtilities = import(chrome.runtime.getURL('lib/issue-map.js'));
@@ -901,7 +903,8 @@ function getRepoNavigation() {
     return null;
   }
 
-  const repositoryPath = `/${repoContext.owner}/${repoContext.repo}`;
+  // GitHub serves a repository for any letter case in the URL, but its links use the canonical case.
+  const repositoryPath = `/${repoContext.owner}/${repoContext.repo}`.toLowerCase();
   const candidates = document.querySelectorAll([
     'nav[aria-label="Repository"]',
     'nav[aria-label="Repository navigation"]',
@@ -917,7 +920,8 @@ function getRepoNavigation() {
 
     for (const link of candidate.querySelectorAll('a[href]')) {
       try {
-        const pathname = new URL(link.getAttribute('href'), window.location.origin).pathname;
+        const pathname = new URL(link.getAttribute('href'), window.location.origin)
+          .pathname.toLowerCase();
         if (pathname !== repositoryPath && !pathname.startsWith(`${repositoryPath}/`)) {
           continue;
         }
@@ -975,23 +979,39 @@ function getRepoNavLinkByPathMatches(nav, pathnamePattern) {
   return null;
 }
 
-function getRepoNavDirectChild(nav, node) {
-  let child = node;
-  while (child && child.parentElement !== nav) {
-    child = child.parentElement;
+// Returns where the Issues Map tab belongs. GitHub renders the tabs either as list items
+// (nav > ul > li > a) or as direct children of the navigation (nav > a).
+function getIssueMapTabPlacement(nav) {
+  const issuesLink = getRepoNavLinkByPathMatches(nav, /^\/[^/]+\/[^/]+\/issues$/);
+  const link = issuesLink || getRepoNavLinkByPathMatches(nav, /^\/[^/]+\/[^/]+\/pulls$/);
+  const listItem = link?.closest('li');
+  const isList = Boolean(listItem && nav.contains(listItem));
+  const container = isList ? listItem.parentElement : nav;
+  let item = link;
+  while (item && item.parentElement !== container) {
+    item = item.parentElement;
   }
-  return child;
+  return { container, isList, link, item, insertAfter: Boolean(issuesLink) };
 }
 
-function getRepoNavInsertionTarget(nav) {
-  const issuesLink = getRepoNavLinkByPathMatches(nav, /^\/[^/]+\/[^/]+\/issues$/);
-  if (issuesLink) {
-    const issuesItem = getRepoNavDirectChild(nav, issuesLink);
-    return issuesItem?.nextElementSibling || null;
-  }
+// Reuses the class names of a neighboring tab because GitHub generates them at build time.
+function createIssueMapTabListItem(button, { link, item }) {
+  button.className = link.className;
+  button.style.cssText = '';
+  button.innerHTML = `<span data-component="icon">${ISSUE_MAP_MENU_SVG}</span>`
+    + '<span data-component="text" data-content="Issues Map">Issues Map</span>';
+  button.querySelector('svg').style.marginRight = '0';
+  const listItem = document.createElement('li');
+  listItem.className = item.className;
+  listItem.setAttribute(ISSUE_MAP_MENU_ITEM_ATTRIBUTE, '');
+  listItem.setAttribute('role', 'presentation');
+  listItem.appendChild(button);
+  return listItem;
+}
 
-  const pullsLink = getRepoNavLinkByPathMatches(nav, /^\/[^/]+\/[^/]+\/pulls$/);
-  return pullsLink ? getRepoNavDirectChild(nav, pullsLink) : null;
+function removeIssueMapTab() {
+  const button = document.getElementById(ISSUE_MAP_MENU_ID);
+  (button?.closest(`[${ISSUE_MAP_MENU_ITEM_ATTRIBUTE}]`) || button)?.remove();
 }
 
 async function fetchIssueMapData(repoContext) {
@@ -1597,10 +1617,31 @@ function showIssueMapPage() {
   }
 }
 
+// Only one tab may look selected, so GitHub's own selection is set aside while the map is open.
+function updateRepositoryTabSelection(nav, isIssueMapPage) {
+  const saved = nav.querySelectorAll(`[${SAVED_CURRENT_ATTRIBUTE}]`);
+  const current = nav.querySelectorAll(`a[aria-current]:not(#${ISSUE_MAP_MENU_ID})`);
+  if (current.length) {
+    saved.forEach((link) => link.removeAttribute(SAVED_CURRENT_ATTRIBUTE));
+  }
+  if (isIssueMapPage) {
+    current.forEach((link) => {
+      link.setAttribute(SAVED_CURRENT_ATTRIBUTE, link.getAttribute('aria-current'));
+      link.removeAttribute('aria-current');
+    });
+  } else if (!current.length) {
+    saved.forEach((link) => {
+      link.setAttribute('aria-current', link.getAttribute(SAVED_CURRENT_ATTRIBUTE));
+      link.removeAttribute(SAVED_CURRENT_ATTRIBUTE);
+    });
+  }
+}
+
 function syncIssueMapView() {
   const repoContext = getRepositoryContext();
-  if (!repoContext || !getRepoNavigation()) {
-    document.getElementById(ISSUE_MAP_MENU_ID)?.remove();
+  const nav = getRepoNavigation();
+  if (!repoContext || !nav) {
+    removeIssueMapTab();
     restoreRepositoryPage();
     return;
   }
@@ -1608,6 +1649,7 @@ function syncIssueMapView() {
   addIssueMapTab();
 
   const isIssueMapPage = window.location.hash === ISSUE_MAP_ROUTE_HASH;
+  updateRepositoryTabSelection(nav, isIssueMapPage);
   const menu = document.getElementById(ISSUE_MAP_MENU_ID);
   if (menu) {
     menu.classList.toggle('selected', isIssueMapPage);
@@ -1667,10 +1709,6 @@ function addIssueMapTab() {
     button.id = ISSUE_MAP_MENU_ID;
     button.href = ISSUE_MAP_ROUTE_HASH;
     button.setAttribute('role', 'tab');
-    button.className = 'UnderlineNav-item';
-    button.style.cssText = 'display: inline-flex; align-items: center; align-self: stretch;';
-    button.innerHTML = `${ISSUE_MAP_MENU_SVG}<span>Issues Map</span>`;
-
     button.addEventListener('click', (event) => {
       event.preventDefault();
       if (window.location.hash === ISSUE_MAP_ROUTE_HASH) {
@@ -1681,21 +1719,29 @@ function addIssueMapTab() {
     });
   }
 
-  if (nav) {
-    const insertionTarget = getRepoNavInsertionTarget(nav);
-    const target = insertionTarget?.parentNode === nav ? insertionTarget : null;
-    const isInPosition = button.parentNode === nav && (
-      target ? button.nextElementSibling === target || target === button : button === nav.lastElementChild
-    );
-    if (!isInPosition) {
-      nav.insertBefore(button, target);
-    }
+  if (!nav) {
+    removeIssueMapTab();
     return;
   }
 
-  if (button.isConnected) {
-    button.remove();
+  const placement = getIssueMapTabPlacement(nav);
+  const { container, isList, item, insertAfter } = placement;
+  const currentItem = button.closest(`[${ISSUE_MAP_MENU_ITEM_ATTRIBUTE}]`) || button;
+  const isInPosition = currentItem.parentElement === container && (
+    !item || (insertAfter ? item.nextElementSibling : item.previousElementSibling) === currentItem
+  );
+  if (isInPosition) {
+    return;
   }
+
+  removeIssueMapTab();
+  const tabItem = isList ? createIssueMapTabListItem(button, placement) : button;
+  if (!isList) {
+    button.className = 'UnderlineNav-item';
+    button.style.cssText = 'display: inline-flex; align-items: center; align-self: stretch;';
+    button.innerHTML = `${ISSUE_MAP_MENU_SVG}<span>Issues Map</span>`;
+  }
+  container.insertBefore(tabItem, insertAfter ? item.nextElementSibling : item);
 }
 
 function initializeIssueMapView() {
