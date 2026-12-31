@@ -231,3 +231,151 @@ Then('pull request {int} is shown in the linked issue row', async function (pull
     .filter({ hasText: `#${pullRequestNumber}` })
     .waitFor();
 });
+
+Given('the repository has a project {string}', function (title) {
+  this.fixtures.projects = [{ id: title, title, closed: false }];
+});
+
+Given('the next Projects v2 update fails', function () {
+  this.fixtures.failProjectUpdate = true;
+});
+
+Given('the repository has Failure Analysis issue {int} and unlinked Countermeasures {int} and {int}', function (analysisNumber, firstCountermeasure, secondCountermeasure) {
+  this.setLinkedIssues({ analysisNumbers: [analysisNumber] });
+  this.fixtures.pullRequests = [];
+  this.fixtures.countermeasureIssues = [firstCountermeasure, secondCountermeasure].map((number) => (
+    createIssue(
+      number,
+      `Countermeasure ${number}`,
+      'countermeasure',
+      `### countermeasure\n* Content: Countermeasure content ${number}`
+    )
+  ));
+});
+
+Given('linking Countermeasure {int} fails', function (issueNumber) {
+  this.fixtures.failLinkingIssueNumber = issueNumber;
+});
+
+When('I open the Issues Map while the issue list is still being retrieved', async function () {
+  this.fixtures.holdIssueMapFetch = true;
+  await this.openIssueMap({ waitForLoad: false });
+});
+
+When('the next issue list retrieval is slow', async function () {
+  await this.holdIssueMapFetch();
+});
+
+When('the issue list retrieval finishes', async function () {
+  await this.releaseIssueMapFetch();
+});
+
+When('I open issue {int} from its number link', async function (issueNumber) {
+  await this.page.locator(`a[aria-label*="(#${issueNumber})"]`).first().click();
+  await this.page.getByRole('button', { name: 'Save changes' }).waitFor();
+});
+
+When('I change the issue title to {string}', async function (title) {
+  await this.page.getByRole('textbox', { name: 'Issue title' }).fill(title);
+});
+
+async function selectProjectsAndSave(page, projectIds, expectedStatus) {
+  const drawer = page.getByRole('dialog');
+  if (projectIds) {
+    await drawer.getByRole('listbox', { name: 'Projects v2' }).selectOption(projectIds);
+  }
+  await drawer.getByRole('button', { name: 'Save changes' }).click();
+  await drawer.getByText(expectedStatus).waitFor();
+}
+
+When('I select the project {string} and save', async function (title) {
+  await selectProjectsAndSave(this.page, [title], 'Changes saved.');
+});
+
+When('I select the project {string} and the save fails', async function (title) {
+  await selectProjectsAndSave(this.page, [title], 'Could not save changes:');
+});
+
+When('I save without changing the projects', async function () {
+  await selectProjectsAndSave(this.page, null, 'Changes saved.');
+});
+
+When('I clear the projects and save', async function () {
+  await selectProjectsAndSave(this.page, [], 'Changes saved.');
+});
+
+When('I link Countermeasures {int} and {int} to Failure Analysis {int}', async function (firstCountermeasure, secondCountermeasure, analysisNumber) {
+  await this.page.locator('#issue-map-view-table tbody').getByRole('link', { name: 'Link', exact: true }).first().click();
+  const drawer = this.page.getByRole('dialog', { name: 'Link countermeasures to a failure analysis' });
+  await drawer.getByLabel('Failure Analysis to link').selectOption(String(analysisNumber));
+  for (const number of [firstCountermeasure, secondCountermeasure]) {
+    await drawer.locator(`input[name="countermeasureIssue"][value="${number}"]`).check();
+  }
+  await drawer.getByRole('button', { name: 'Link selected countermeasures' }).click();
+});
+
+Then('the first header row is {string}', async function (expected) {
+  const headings = await this.page.locator('#issue-map-view-table thead tr').first()
+    .locator('th').allTextContents();
+  assert.equal(headings.join(', '), expected);
+});
+
+Then('the number columns are 100 pixels wide', async function () {
+  const widths = await this.page.locator('#issue-map-view-table thead tr').first().locator('th')
+    .evaluateAll((cells) => [cells[0], cells[2]]
+      .map((cell) => Math.round(cell.getBoundingClientRect().width)));
+  assert.deepEqual(widths, [100, 100]);
+});
+
+Then('the drawer shows these field headings:', async function (table) {
+  for (const { heading, 'accessible name': accessibleName } of table.hashes()) {
+    const select = this.page.locator(`select[aria-label="${accessibleName}"]`);
+    assert.equal(await select.isVisible(), true, `${accessibleName} is not visible`);
+    const label = this.page.getByRole('dialog').locator('label').filter({ has: select });
+    assert.equal(await label.count(), 1, `${heading} has no visible heading`);
+    assert.equal(await label.isVisible(), true);
+    assert.equal(await label.evaluate((element) => element.firstChild.textContent), heading);
+  }
+});
+
+Then('the project IDs sent on each save are:', async function (expected) {
+  const projectIds = await this.page.evaluate(
+    () => window.__issueMapTestState.issueUpdateMessages.map((message) => message.projectIds)
+  );
+  assert.deepEqual(projectIds, JSON.parse(expected));
+});
+
+Then('the map has finished loading', async function () {
+  await this.page.waitForFunction(() => {
+    const map = document.getElementById('issue-map-view-table');
+    return map.loaded && !map.loading;
+  });
+});
+
+Then('the map shows an issue titled {string}', async function (title) {
+  await this.page.locator(`#issue-map-view-table a[aria-label*="${title}"]`).first().waitFor();
+});
+
+Then('the drawer still shows {string}', async function (message) {
+  await this.page.getByText(/\d+ failure analyses,/).waitFor();
+  assert.equal(await this.page.getByRole('dialog').getByText(message, { exact: true }).isVisible(), true);
+});
+
+Then('Countermeasure {int} is shown in the row of Failure Analysis {int}', async function (countermeasureNumber, analysisNumber) {
+  await this.page.locator('#issue-map-view-table tbody tr')
+    .filter({ has: this.page.locator(`a[aria-label*="(#${analysisNumber})"]`) })
+    .filter({ has: this.page.locator(`a[aria-label*="(#${countermeasureNumber})"]`) })
+    .waitFor();
+});
+
+Then('no drawer is open and the page can scroll', async function () {
+  assert.equal(await this.page.getByRole('dialog').count(), 0);
+  assert.equal(await this.page.evaluate(() => document.body.style.overflow), '');
+});
+
+Then(/^the (Failure Analysis|Countermeasure) numbers are listed as "([^"]*)"$/, async function (issueType, expected) {
+  const cellSelector = issueType === 'Countermeasure' ? 'td:nth-child(11)' : 'td:first-child';
+  const numbers = await this.page.locator(`#issue-map-view-table tbody tr > ${cellSelector}`)
+    .allTextContents();
+  assert.equal(numbers.join(', '), expected);
+});
