@@ -13,7 +13,10 @@ const GITHUB_ISSUE_TYPE = {
 const LEGACY_FAILURE_ANALYSIS_LABEL = 'analysis_result';
 const ISSUE_MAP_CACHE_PREFIX = 'issueMapData:';
 const ISSUE_MAP_CACHE_TTL_MS = 5 * 60 * 1000;
+const ISSUE_MAP_FETCH_ATTEMPTS = 3;
 const issueMapDataRequests = new Map();
+const issueMapDataGenerations = new Map();
+const issueMapCacheLocks = new Map();
 
 function isValidRepoSegment(value) {
   return typeof value === 'string'
@@ -41,31 +44,49 @@ function hasIssueTypeLabel(issue, type) {
   return issue.labels?.some((label) => expectedLabels.includes(label.name?.toLowerCase()));
 }
 
-async function storeIssueMapDataCache(key, data) {
+async function storeIssueMapDataCache(key, data, expiresAt = Date.now() + ISSUE_MAP_CACHE_TTL_MS) {
   try {
-    await chrome.storage.session.set({
-      [key]: {
-        data,
-        expiresAt: Date.now() + ISSUE_MAP_CACHE_TTL_MS,
-      },
-    });
+    await chrome.storage.session.set({ [key]: { data, expiresAt } });
   } catch (error) {
     console.error('Could not save the temporary Issue Map cache', error);
   }
 }
 
+function getIssueMapDataGeneration(key) {
+  return issueMapDataGenerations.get(key) || 0;
+}
+
+// Runs cache reads and writes for one repository in order so that none of them is lost.
+function withIssueMapCacheLock(key, task) {
+  const result = (issueMapCacheLocks.get(key) || Promise.resolve()).then(task);
+  issueMapCacheLocks.set(key, result.catch(() => {}));
+  return result;
+}
+
 async function updateCachedIssueMapData(owner, repo, updater) {
   const key = getIssueMapCacheKey(owner, repo);
-  const cached = (await chrome.storage.session.get(key))[key];
-  if (!cached?.data) {
-    return;
-  }
-  const data = updater(cached.data);
-  await storeIssueMapDataCache(key, data);
+  await withIssueMapCacheLock(key, async () => {
+    const cached = (await chrome.storage.session.get(key))[key];
+    if (!cached?.data) {
+      return;
+    }
+    if (!(cached.expiresAt > Date.now())) {
+      await chrome.storage.session.remove(key);
+      return;
+    }
+    await storeIssueMapDataCache(key, updater(cached.data), cached.expiresAt);
+  });
+}
+
+async function updateCachedIssues(owner, repo, updater) {
+  const key = getIssueMapCacheKey(owner, repo);
+  // Invalidate issue lists that are still loading before waiting for the cache.
+  issueMapDataGenerations.set(key, getIssueMapDataGeneration(key) + 1);
+  await updateCachedIssueMapData(owner, repo, updater);
 }
 
 async function cacheCreatedIssue(owner, repo, issueType, issue) {
-  await updateCachedIssueMapData(owner, repo, (data) => {
+  await updateCachedIssues(owner, repo, (data) => {
     const target = issueType === GITHUB_ISSUE_TYPE.FAILURE_ANALYSIS
       ? 'analysisIssues'
       : 'countermeasureIssues';
@@ -76,22 +97,22 @@ async function cacheCreatedIssue(owner, repo, issueType, issue) {
 }
 
 async function updateCachedIssue(owner, repo, issueNumber, issue) {
-  await updateCachedIssueMapData(owner, repo, (data) => {
+  await updateCachedIssues(owner, repo, (data) => {
     const existing = [
       ...(data.analysisIssues || []),
       ...(data.countermeasureIssues || []),
     ].find((item) => item.number === issueNumber);
     const updatedIssue = { ...existing, ...issue };
-    const analysisIssues = (data.analysisIssues || [])
-      .filter((item) => item.number !== issueNumber);
-    const countermeasureIssues = (data.countermeasureIssues || [])
-      .filter((item) => item.number !== issueNumber);
-    if (hasIssueTypeLabel(updatedIssue, GITHUB_ISSUE_TYPE.FAILURE_ANALYSIS)) {
-      analysisIssues.push(updatedIssue);
-    }
-    if (hasIssueTypeLabel(updatedIssue, GITHUB_ISSUE_TYPE.COUNTERMEASURE)) {
-      countermeasureIssues.push(updatedIssue);
-    }
+    const replaceIssue = (issues = [], type) => {
+      if (!hasIssueTypeLabel(updatedIssue, type)) {
+        return issues.filter((item) => item.number !== issueNumber);
+      }
+      return issues.some((item) => item.number === issueNumber)
+        ? issues.map((item) => (item.number === issueNumber ? updatedIssue : item))
+        : [...issues, updatedIssue];
+    };
+    const analysisIssues = replaceIssue(data.analysisIssues, GITHUB_ISSUE_TYPE.FAILURE_ANALYSIS);
+    const countermeasureIssues = replaceIssue(data.countermeasureIssues, GITHUB_ISSUE_TYPE.COUNTERMEASURE);
     return { analysisIssues, countermeasureIssues };
   });
 }
@@ -107,24 +128,59 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     .catch((error) => console.error('Could not clear the Issue Map cache', error));
 });
 
+function getRateLimitMessage(response, data) {
+  const { headers, status } = response;
+  const retryAfter = headers.get('retry-after');
+  const isExhausted = headers.get('x-ratelimit-remaining') === '0';
+  const isRateLimited = status === 429 || (status === 403
+    && (isExhausted || retryAfter !== null || /rate limit|abuse detection/i.test(data?.message || '')));
+  if (!isRateLimited) {
+    return null;
+  }
+  let resetTime = NaN;
+  if (retryAfter) {
+    resetTime = /^\d+$/.test(retryAfter)
+      ? Date.now() + Number(retryAfter) * 1000
+      : Date.parse(retryAfter);
+  } else if (isExhausted) {
+    resetTime = Number(headers.get('x-ratelimit-reset') || NaN) * 1000;
+  }
+  const resetDate = new Date(resetTime);
+  const retryText = Number.isNaN(resetDate.getTime())
+    ? 'Try again later.'
+    : `Try again after ${resetDate.toISOString().slice(0, 19).replace('T', ' ')} UTC.`;
+  return `The GitHub API rate limit was exceeded. ${retryText}`;
+}
+
+async function readGitHubResponse(response, apiName = 'API') {
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error(getRateLimitMessage(response, null)
+      || `GitHub ${apiName} returned an invalid response (${response.status})`);
+  }
+  const rateLimitMessage = getRateLimitMessage(response, data);
+  if (rateLimitMessage) {
+    throw new Error(rateLimitMessage);
+  }
+  return data;
+}
+
 async function fetchGitHubApi(url, githubPat) {
   const apiUrl = new URL(url);
   if (apiUrl.origin !== 'https://api.github.com') {
     throw new Error('The GitHub API destination is invalid');
   }
   const response = await fetch(apiUrl, {
+    cache: 'no-store',
     headers: {
       Accept: 'application/vnd.github+json',
       Authorization: `Bearer ${githubPat}`,
       'X-GitHub-Api-Version': '2022-11-28',
     },
   });
-  let data;
-  try {
-    data = await response.json();
-  } catch {
-    throw new Error(`GitHub API returned an invalid response (${response.status})`);
-  }
+  const data = await readGitHubResponse(response);
   if (!response.ok) {
     if (response.status === 401) {
       throw new Error('The PAT is invalid or expired. Configure a new PAT.');
@@ -139,6 +195,7 @@ async function fetchGitHubApi(url, githubPat) {
 
 async function fetchGitHubGraphQL(query, variables, githubPat) {
   const response = await fetch('https://api.github.com/graphql', {
+    cache: 'no-store',
     method: 'POST',
     headers: {
       Accept: 'application/vnd.github+json',
@@ -148,12 +205,7 @@ async function fetchGitHubGraphQL(query, variables, githubPat) {
     },
     body: JSON.stringify({ query, variables }),
   });
-  let result;
-  try {
-    result = await response.json();
-  } catch {
-    throw new Error(`GitHub GraphQL returned an invalid response (${response.status})`);
-  }
+  const result = await readGitHubResponse(response, 'GraphQL');
   if (!response.ok || result.errors?.length) {
     throw new Error(result.errors?.map((error) => error.message).join('; ')
       || `GitHub GraphQL error (${response.status})`);
@@ -214,7 +266,10 @@ async function fetchIssueMapData(message) {
     throw new Error('Repository information is invalid');
   }
   const cacheKey = getIssueMapCacheKey(message.owner, message.repo);
-  const cached = (await chrome.storage.session.get(cacheKey))[cacheKey];
+  const cached = await withIssueMapCacheLock(
+    cacheKey,
+    async () => (await chrome.storage.session.get(cacheKey))[cacheKey]
+  );
   if (cached?.expiresAt > Date.now()
     && Array.isArray(cached.data.analysisIssues)
     && Array.isArray(cached.data.countermeasureIssues)) {
@@ -224,14 +279,29 @@ async function fetchIssueMapData(message) {
   if (pendingRequest) {
     return pendingRequest;
   }
-  const request = fetchFreshIssueMapData(message)
-    .then(async (data) => {
-      await storeIssueMapDataCache(cacheKey, data);
-      return data;
-    })
+  const request = fetchCurrentIssueMapData(message, cacheKey)
     .finally(() => issueMapDataRequests.delete(cacheKey));
   issueMapDataRequests.set(cacheKey, request);
   return request;
+}
+
+async function fetchCurrentIssueMapData(message, cacheKey) {
+  for (let attempt = 0; attempt < ISSUE_MAP_FETCH_ATTEMPTS; attempt += 1) {
+    const generation = getIssueMapDataGeneration(cacheKey);
+    const isCurrent = () => getIssueMapDataGeneration(cacheKey) === generation;
+    const data = await fetchFreshIssueMapData(message);
+    const isStored = await withIssueMapCacheLock(cacheKey, async () => {
+      if (!isCurrent()) {
+        return false;
+      }
+      await storeIssueMapDataCache(cacheKey, data);
+      return isCurrent();
+    });
+    if (isStored) {
+      return data;
+    }
+  }
+  throw new Error('Issues kept changing while the Issue Map was loading. Reload the page to try again.');
 }
 
 async function fetchFreshIssueMapData(message) {
@@ -316,6 +386,7 @@ async function updateIssueDetails(message) {
   const githubPat = await getGitHubPat();
   const baseUrl = `https://api.github.com/repos/${encodeURIComponent(message.owner)}/${encodeURIComponent(message.repo)}`;
   const issueResponse = await fetch(`${baseUrl}/issues/${message.issueNumber}`, {
+    cache: 'no-store',
     method: 'PATCH',
     headers: {
       Accept: 'application/vnd.github+json',
@@ -331,12 +402,7 @@ async function updateIssueDetails(message) {
       milestone: message.milestone,
     }),
   });
-  let issue;
-  try {
-    issue = await issueResponse.json();
-  } catch {
-    throw new Error(`GitHub API returned an invalid response (${issueResponse.status})`);
-  }
+  const issue = await readGitHubResponse(issueResponse);
   if (!issueResponse.ok) {
     throw new Error(issue.message || `Could not update the issue (${issueResponse.status})`);
   }
@@ -432,6 +498,7 @@ async function linkCountermeasureIssues(message) {
       let updatedIssue = issue;
       if (body !== (issue.body || '')) {
         const response = await fetch(`${baseUrl}/${issueNumber}`, {
+          cache: 'no-store',
           method: 'PATCH',
           headers: {
             Accept: 'application/vnd.github+json',
@@ -441,12 +508,7 @@ async function linkCountermeasureIssues(message) {
           },
           body: JSON.stringify({ body }),
         });
-        let result;
-        try {
-          result = await response.json();
-        } catch {
-          throw new Error(`GitHub API returned an invalid response (${response.status})`);
-        }
+        const result = await readGitHubResponse(response);
         if (!response.ok) {
           throw new Error(result.message || `Could not update issue #${issueNumber} (${response.status})`);
         }
@@ -509,6 +571,7 @@ async function linkPullRequestIssues(message) {
   let updatedPullRequest = pullRequest;
   if (body !== (pullRequest.body || '')) {
     const response = await fetch(`${baseUrl}/pulls/${message.pullRequestNumber}`, {
+      cache: 'no-store',
       method: 'PATCH',
       headers: {
         Accept: 'application/vnd.github+json',
@@ -518,11 +581,7 @@ async function linkPullRequestIssues(message) {
       },
       body: JSON.stringify({ body }),
     });
-    try {
-      updatedPullRequest = await response.json();
-    } catch {
-      throw new Error(`GitHub API returned an invalid response (${response.status})`);
-    }
+    updatedPullRequest = await readGitHubResponse(response);
     if (!response.ok) {
       throw new Error(updatedPullRequest.message || `Could not update pull request #${message.pullRequestNumber} (${response.status})`);
     }
@@ -585,6 +644,7 @@ async function createIssue(message) {
     body: message.body,
   });
   const response = await fetch(request.url, {
+    cache: 'no-store',
     method: request.method,
     headers: {
       Accept: 'application/vnd.github+json',
@@ -595,12 +655,7 @@ async function createIssue(message) {
     body: JSON.stringify(request.payload),
   });
 
-  let result;
-  try {
-    result = await response.json();
-  } catch {
-    throw new Error(`GitHub API returned an invalid response (${response.status})`);
-  }
+  const result = await readGitHubResponse(response);
   if (!response.ok) {
     if (response.status === 401) {
       throw new Error('The PAT is invalid or expired. Configure a new PAT.');

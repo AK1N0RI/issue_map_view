@@ -372,6 +372,8 @@ async function openIssueLinkDrawer(repoContext, relatedAnalysisIssue = null) {
         issueMapPageState?.page.loadIssues();
       } catch (error) {
         status.textContent = `Could not link the issues: ${error.message}`;
+        // Some links may have been saved before the failure.
+        issueMapPageState?.page.loadIssues();
       } finally {
         linkButton.disabled = false;
       }
@@ -691,7 +693,7 @@ async function openIssueDetailsDrawer(issue) {
     bodyInput.setAttribute('aria-label', 'Issue body');
     bodyLabel.appendChild(bodyInput);
 
-    const createMultiSelect = (labelText, values, selectedValues, getValue, getLabel) => {
+    const createMultiSelect = (labelText, ariaLabel, values, selectedValues, getValue, getLabel) => {
       const label = document.createElement('label');
       label.textContent = labelText;
       label.style.cssText = 'display: flex; flex-direction: column; gap: 4px; font-weight: 600;';
@@ -699,7 +701,7 @@ async function openIssueDetailsDrawer(issue) {
       select.multiple = true;
       select.size = Math.min(Math.max(values.length, 2), 8);
       select.className = 'form-control';
-      select.setAttribute('aria-label', labelText);
+      select.setAttribute('aria-label', ariaLabel);
       for (const value of values) {
         const option = document.createElement('option');
         option.value = getValue(value);
@@ -708,17 +710,19 @@ async function openIssueDetailsDrawer(issue) {
         select.appendChild(option);
       }
       label.appendChild(select);
-      return select;
+      return { label, select };
     };
 
-    const labelsSelect = createMultiSelect(
+    const { label: labelsLabel, select: labelsSelect } = createMultiSelect(
+      'Labels',
       'Labels',
       result.labels,
       result.issue.labels.map((label) => label.name),
       (label) => label.name,
       (label) => label.name
     );
-    const assigneeSelect = createMultiSelect(
+    const { label: assigneeLabel, select: assigneeSelect } = createMultiSelect(
+      'Assignees',
       'Assignee',
       result.assignees,
       result.issue.assignees.map((assignee) => assignee.login),
@@ -754,12 +758,14 @@ async function openIssueDetailsDrawer(issue) {
     const projectItems = result.projectItems
       .map((item) => item.project)
       .filter((project) => project?.id);
-    const initialProjectIds = new Set(projectItems.map((project) => project.id));
+    // Project IDs last known to be saved, or null when a failed save left them unknown.
+    let savedProjectIds = new Set(projectItems.map((project) => project.id));
     const projectById = new Map(
       [...result.projects, ...projectItems].map((project) => [project.id, project])
     );
     const projects = [...projectById.values()];
-    const projectSelect = createMultiSelect(
+    const { label: projectLabel, select: projectSelect } = createMultiSelect(
+      'Projects v2',
       'Projects v2',
       projects,
       projectItems.map((project) => project.id),
@@ -789,7 +795,7 @@ async function openIssueDetailsDrawer(issue) {
     saveButton.textContent = 'Save changes';
     saveButton.className = 'btn btn-primary';
     saveButton.style.cssText = 'align-self: flex-start;';
-    form.append(titleLabel, bodyLabel, labelsSelect, assigneeSelect, milestoneLabel, projectSelect, saveStatus, saveButton);
+    form.append(titleLabel, bodyLabel, labelsLabel, assigneeLabel, milestoneLabel, projectLabel, saveStatus, saveButton);
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       if (!titleInput.value.trim()) {
@@ -801,8 +807,9 @@ async function openIssueDetailsDrawer(issue) {
       saveStatus.textContent = 'Saving...';
       const selectedProjectIds = [...projectSelect.selectedOptions]
         .map((option) => option.value);
-      const projectsChanged = selectedProjectIds.length !== initialProjectIds.size
-        || selectedProjectIds.some((projectId) => !initialProjectIds.has(projectId));
+      const projectsChanged = !savedProjectIds
+        || selectedProjectIds.length !== savedProjectIds.size
+        || selectedProjectIds.some((projectId) => !savedProjectIds.has(projectId));
       try {
         const updateResult = await chrome.runtime.sendMessage({
           type: 'UPDATE_ISSUE_DETAILS',
@@ -818,6 +825,7 @@ async function openIssueDetailsDrawer(issue) {
         if (!updateResult?.ok) {
           throw new Error(updateResult?.error || 'Could not update the issue');
         }
+        savedProjectIds = new Set(selectedProjectIds);
         saveStatus.textContent = 'Changes saved. Issue Map updated.';
         if (updateResult.issue) {
           issueMapPageState?.page.updateIssue(updateResult.issue);
@@ -826,6 +834,11 @@ async function openIssueDetailsDrawer(issue) {
         }
       } catch (error) {
         saveStatus.textContent = `Could not save changes: ${error.message}`;
+        if (projectsChanged) {
+          savedProjectIds = null;
+        }
+        // The issue itself may have been saved even if updating Projects v2 failed.
+        issueMapPageState?.page.loadIssues();
       } finally {
         saveButton.disabled = false;
       }
@@ -1084,13 +1097,13 @@ function createIssueMapPage() {
   const header = document.createElement('thead');
   const groups = document.createElement('tr');
   const analysisNumberHeader = document.createElement('th');
-  analysisNumberHeader.textContent = 'Number';
+  analysisNumberHeader.textContent = 'Failure Analysis Number';
   analysisNumberHeader.rowSpan = 2;
   const analysisHeader = document.createElement('th');
   analysisHeader.textContent = 'Failure Analysis';
   analysisHeader.colSpan = 9;
   const countermeasureNumberHeader = document.createElement('th');
-  countermeasureNumberHeader.textContent = 'Number';
+  countermeasureNumberHeader.textContent = 'Countermeasure Number';
   countermeasureNumberHeader.rowSpan = 2;
   const countermeasureHeader = document.createElement('th');
   countermeasureHeader.textContent = 'Countermeasure';
@@ -1377,8 +1390,10 @@ function createIssueMapPage() {
   let currentCountermeasureIssues = [];
   let currentPullRequests = [];
   let currentUtilities = null;
+  let reloadRequested = false;
   const loadIssues = async () => {
     if (wrapper.loading) {
+      reloadRequested = true;
       return;
     }
     wrapper.loading = true;
@@ -1435,6 +1450,10 @@ function createIssueMapPage() {
       wrapper.loading = false;
       wrapper.loaded = true;
       wrapper.lastLoadedAt = Date.now();
+      if (reloadRequested) {
+        reloadRequested = false;
+        loadIssues();
+      }
     }
   };
   wrapper.updatePullRequest = (pullRequest) => {
@@ -1461,23 +1480,39 @@ function createIssueMapPage() {
     const hasLabel = (label) => issue.labels?.some(
       (issueLabel) => issueLabel.name?.toLowerCase() === label
     );
-    const analysisIssues = currentAnalysisIssues.filter((item) => item.number !== issue.number);
-    const countermeasureIssues = currentCountermeasureIssues
-      .filter((item) => item.number !== issue.number);
+    if (wrapper.loading) {
+      // The load in progress may finish with data fetched before this update.
+      reloadRequested = true;
+    }
+    const replaceIssue = (issues, updatedIssue) => {
+      if (!updatedIssue) {
+        return issues.filter((item) => item.number !== issue.number);
+      }
+      return issues.some((item) => item.number === issue.number)
+        ? issues.map((item) => (item.number === issue.number ? updatedIssue : item))
+        : [...issues, updatedIssue];
+    };
+    let updatedAnalysisIssue = null;
     if (hasLabel(ISSUE_MAP_TYPES.FAILURE_ANALYSIS) || hasLabel('analysis_result')) {
       const parsed = currentUtilities.parseFailureAnalysis(issue.body || '');
-      analysisIssues.push({
+      updatedAnalysisIssue = {
         ...issue,
         parsed: { ...parsed, failureMode: parsed.failureMode || issue.title },
-      });
+      };
     }
+    let updatedCountermeasureIssue = null;
     if (hasLabel(ISSUE_MAP_TYPES.COUNTERMEASURE)) {
       const parsed = currentUtilities.parseCountermeasure(issue.body || '');
-      countermeasureIssues.push({
+      updatedCountermeasureIssue = {
         ...issue,
         parsed: { ...parsed, content: parsed.content || issue.title },
-      });
+      };
     }
+    const analysisIssues = replaceIssue(currentAnalysisIssues, updatedAnalysisIssue);
+    const countermeasureIssues = replaceIssue(
+      currentCountermeasureIssues,
+      updatedCountermeasureIssue
+    );
     currentAnalysisIssues = analysisIssues;
     currentCountermeasureIssues = countermeasureIssues;
     if (analysisIssues.length === 0 && countermeasureIssues.length === 0) {
@@ -1507,6 +1542,7 @@ function restoreRepositoryPage() {
   }
 
   issueMapPageState.page.remove();
+  closeIssueCreateDrawer();
   for (const [element, wasHidden] of issueMapPageState.hiddenElements) {
     element.hidden = wasHidden;
   }

@@ -60,3 +60,104 @@ Feature: GitHub Issues Map
     When I open the Issues Map
     And I link the pull request in the map to the displayed issues
     Then pull request 20 is shown in the linked issue row
+
+  Scenario: Show the documented column group headings
+    Given the repository has Failure Analysis issue 2 and Countermeasure issue 10 linked to it
+    When I open the Issues Map
+    Then the first header row is "Failure Analysis Number, Failure Analysis, Countermeasure Number, Countermeasure, PR"
+    And the number columns are 100 pixels wide
+
+  Scenario: Show an issue created while the map is still loading
+    Given the repository has no labeled issues or pull requests
+    When I open the Issues Map while the issue list is still being retrieved
+    And I create a Countermeasure titled "Replace the bearing"
+    And the issue list retrieval finishes
+    Then the creation succeeds and the new Countermeasure appears in the map
+
+  Scenario: Show headings for every field in the issue drawer
+    Given the repository has Failure Analysis issue 2 and Countermeasure issue 10 linked to it
+    And the repository has a project "Roadmap"
+    When I open the Issues Map
+    And I open issue 2 from its number link
+    Then the drawer shows these field headings:
+      | heading     | accessible name |
+      | Labels      | Labels          |
+      | Assignees   | Assignee        |
+      | Milestone   | Milestone       |
+      | Projects v2 | Projects v2     |
+
+  Scenario: Add and then remove a project without reopening the drawer
+    Given the repository has Failure Analysis issue 2 and Countermeasure issue 10 linked to it
+    And the repository has a project "Roadmap"
+    When I open the Issues Map
+    And I open issue 2 from its number link
+    And I select the project "Roadmap" and save
+    And I save without changing the projects
+    And I clear the projects and save
+    Then the project IDs sent on each save are:
+      """
+      [["Roadmap"], null, []]
+      """
+
+  Scenario: Refresh the map when only the Projects v2 update fails
+    Given the repository has Failure Analysis issue 2 and Countermeasure issue 10 linked to it
+    And the repository has a project "Roadmap"
+    And the next Projects v2 update fails
+    When I open the Issues Map
+    And I open issue 2 from its number link
+    And I change the issue title to "Partially saved title"
+    And I select the project "Roadmap" and the save fails
+    Then the map shows an issue titled "Partially saved title"
+    And the drawer still shows "Could not save changes: Projects v2 could not be updated"
+    When I clear the projects and save
+    Then the project IDs sent on each save are:
+      """
+      [["Roadmap"], []]
+      """
+
+  Scenario: Keep a saved edit when an older map refresh finishes later
+    Given the repository has Failure Analysis issue 2 and Countermeasure issue 10 linked to it
+    And the repository has a project "Roadmap"
+    And the next Projects v2 update fails
+    When I open the Issues Map
+    And I open issue 2 from its number link
+    And the next issue list retrieval is slow
+    And I change the issue title to "First title"
+    And I select the project "Roadmap" and the save fails
+    And I change the issue title to "Second title"
+    And I clear the projects and save
+    And the issue list retrieval finishes
+    Then the map has finished loading
+    And the map shows an issue titled "Second title"
+
+  Scenario: Refresh the map when only some Countermeasures are linked
+    Given the repository has Failure Analysis issue 2 and unlinked Countermeasures 10 and 11
+    And linking Countermeasure 11 fails
+    When I open the Issues Map
+    And I link Countermeasures 10 and 11 to Failure Analysis 2
+    Then Countermeasure 10 is shown in the row of Failure Analysis 2
+    And the drawer still shows "Could not link the issues: Some links were saved. Failed on issue #11"
+
+  Scenario: Close an open drawer when leaving the map with browser back navigation
+    Given the repository has Failure Analysis issue 2 and Countermeasure issue 10 linked to it
+    When I open the Issues Map
+    And I open issue 2 from its number link
+    And I go back to the repository page
+    Then the repository content is visible and the Issues Map is closed
+    And no drawer is open and the page can scroll
+
+  Scenario: Keep the Failure Analysis row position after editing
+    Given the repository has Failure Analyses 2 and 4 and Countermeasure 10 linked to both
+    When I open the Issues Map
+    And I edit Failure Analysis issue 2 from its number link
+    Then the changed issue content appears in the map
+    And the Failure Analysis numbers are listed as "#2, #4"
+
+  Scenario: Keep the Countermeasure row position after editing
+    Given the repository has Failure Analysis issue 2 and Countermeasures 10 and 11 linked to it
+    When I open the Issues Map
+    And I open issue 10 from its number link
+    And I change the issue title to "Updated countermeasure"
+    And I save without changing the projects
+    Then the map shows an issue titled "Updated countermeasure"
+    And the Countermeasure numbers are listed as "#10, #11"

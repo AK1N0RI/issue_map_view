@@ -53,18 +53,30 @@ function defaultFixtures() {
     analysisIssues: [],
     countermeasureIssues: [],
     pullRequests: [],
+    projects: [],
+    projectItems: [],
+    issueUpdateMessages: [],
+    holdIssueMapFetch: false,
+    failProjectUpdate: false,
+    failLinkingIssueNumber: null,
   };
 }
+
+const extensionPages = new Map([
+  ['/src/popup.html', 'text/html; charset=utf-8'],
+  ['/src/popup.js', 'text/javascript; charset=utf-8'],
+  ['/src/pat-settings.js', 'text/javascript; charset=utf-8'],
+  ['/src/lib/issue-map.js', 'text/javascript; charset=utf-8'],
+]);
 
 class IssueMapWorld {
   async startServer() {
     this.server = createServer(async (request, response) => {
       const requestPath = new URL(request.url, 'http://127.0.0.1').pathname;
-      if (requestPath === '/src/lib/issue-map.js') {
+      if (extensionPages.has(requestPath)) {
         try {
-          const modulePath = path.join(projectRoot, 'src/lib/issue-map.js');
-          const source = await readFile(modulePath);
-          response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+          const source = await readFile(path.join(projectRoot, requestPath));
+          response.writeHead(200, { 'content-type': extensionPages.get(requestPath) });
           response.end(source);
         } catch (error) {
           response.writeHead(500);
@@ -83,7 +95,7 @@ class IssueMapWorld {
     this.baseUrl = `http://127.0.0.1:${address.port}`;
   }
 
-  async openIssueMap() {
+  async openIssueMap({ waitForLoad = true } = {}) {
     await this.page.addInitScript((initialFixtures) => {
       window.__issueMapTestState = structuredClone(initialFixtures);
     }, this.fixtures);
@@ -91,7 +103,39 @@ class IssueMapWorld {
     await this.page.addScriptTag({ path: path.join(projectRoot, 'src/content.js') });
     await this.page.getByRole('tab', { name: 'Issues Map' }).click();
     await this.page.locator('#issue-map-view-table tbody tr').first().waitFor();
-    await this.page.getByText(/\d+ failure analyses,/).waitFor();
+    if (waitForLoad) {
+      await this.page.getByText(/\d+ failure analyses,/).waitFor();
+    }
+  }
+
+  async openPopup(tabUrl) {
+    await this.page.addInitScript((url) => {
+      window.__popupMessages = [];
+      const record = async (message) => {
+        window.__popupMessages.push(message);
+        return { ok: true, configured: false };
+      };
+      window.chrome = {
+        runtime: { sendMessage: record, openOptionsPage: async () => {} },
+        storage: { session: { set: async () => {}, remove: async () => {} } },
+        tabs: {
+          query: (_query, callback) => callback([{ id: 7, url }]),
+          sendMessage: (_tabId, message) => record(message),
+        },
+      };
+    }, tabUrl);
+    await this.page.goto(`${this.baseUrl}/src/popup.html`);
+  }
+
+  async holdIssueMapFetch() {
+    await this.page.evaluate(() => {
+      window.__issueMapTestState.holdIssueMapFetch = true;
+    });
+  }
+
+  async releaseIssueMapFetch() {
+    await this.page.waitForFunction(() => window.__releaseIssueMapFetch);
+    await this.page.evaluate(() => window.__releaseIssueMapFetch());
   }
 
   async openRepositoryPageWithoutPullRequestsNavigation() {
@@ -117,11 +161,18 @@ class IssueMapWorld {
           sendMessage: async (message) => {
             if (message.type === 'FETCH_ISSUE_MAP_DATA') {
               state().issueMapFetchCount += 1;
-              return {
+              const response = structuredClone({
                 ok: true,
                 analysisIssues: state().analysisIssues,
                 countermeasureIssues: state().countermeasureIssues,
-              };
+              });
+              if (state().holdIssueMapFetch) {
+                state().holdIssueMapFetch = false;
+                await new Promise((resolve) => {
+                  window.__releaseIssueMapFetch = resolve;
+                });
+              }
+              return response;
             }
             if (message.type === 'FETCH_REPOSITORY_PULL_REQUESTS') {
               state().pullRequestFetchCount += 1;
@@ -143,14 +194,15 @@ class IssueMapWorld {
                   )),
                 assignees: [],
                 milestones: [],
-                projects: [],
-                projectItems: [],
+                projects: structuredClone(state().projects),
+                projectItems: structuredClone(state().projectItems),
                 projectError: null,
                 events: [],
               };
             }
             if (message.type === 'UPDATE_ISSUE_DETAILS') {
               state().lastIssueUpdateMessage = structuredClone(message);
+              state().issueUpdateMessages.push(structuredClone(message));
               const issue = [...state().analysisIssues, ...state().countermeasureIssues]
                 .find((item) => item.number === message.issueNumber);
               if (!issue) {
@@ -163,6 +215,10 @@ class IssueMapWorld {
               issue.milestone = message.milestone == null
                 ? null
                 : { number: message.milestone, title: `Milestone ${message.milestone}` };
+              if (message.projectIds !== null && state().failProjectUpdate) {
+                state().failProjectUpdate = false;
+                return { ok: false, error: 'Projects v2 could not be updated' };
+              }
               return {
                 ok: true,
                 issueUrl: issue.html_url,
@@ -226,6 +282,9 @@ class IssueMapWorld {
             }
             if (message.type === 'LINK_COUNTERMEASURE_ISSUES') {
               for (const number of message.countermeasureIssueNumbers) {
+                if (number === state().failLinkingIssueNumber) {
+                  return { ok: false, error: `Some links were saved. Failed on issue #${number}` };
+                }
                 const issue = state().countermeasureIssues.find((item) => item.number === number);
                 if (issue && !issue.body.includes(`#${message.analysisIssueNumber}`)) {
                   issue.body += `\n\nRelated failure analysis: #${message.analysisIssueNumber}`;

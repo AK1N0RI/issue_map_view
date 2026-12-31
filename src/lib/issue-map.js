@@ -67,7 +67,9 @@ function parseBulletList(markdown, heading) {
     const rawLine = line.trim();
     const trimmed = rawLine.replace(/^[-*+]\s+/, '');
     if (/^[-*+]\s+/.test(rawLine) || rawLine.startsWith('|')) {
-      const tableCells = trimmed.split('|').map((cell) => cell.trim()).filter(Boolean);
+      const tableCells = rawLine.startsWith('|')
+        ? trimmed.split('|').map((cell) => cell.trim()).filter(Boolean)
+        : [];
       if (tableCells.length > 1 && tableCells.every((cell) => /^:?-{3,}:?$/.test(cell))) {
         continue;
       }
@@ -87,7 +89,8 @@ function extractFieldValue(list, fieldLabel) {
   for (const line of list) {
     for (const label of labels) {
       const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const match = line.match(new RegExp(`^\\**\\s*${escapedLabel}\\s*\\**\\s*:\\s*(.*)$`, 'i'));
+      const match = line.match(new RegExp(`^\\*+\\s*${escapedLabel}\\s*:\\*+\\s*(.*)$`, 'i'))
+        || line.match(new RegExp(`^\\**\\s*${escapedLabel}\\s*\\**\\s*:\\s*(.*)$`, 'i'));
       if (match) {
         return normalizeText(match[1]);
       }
@@ -167,14 +170,26 @@ function addFailureAnalysisIssueReference(body, issueNumber) {
   return updateFailureAnalysisIssueReferences(body, [issueNumber]);
 }
 
+const FAILURE_ANALYSIS_REFERENCE_LINE = /^[ \t]*(?:[-*+][ \t]*)?related[ \t]+(?:failure[ \t_-]*analysis|analysis[ \t_-]*result)(?:[ \t]+issue)?(?:[ \t]+number)?[ \t]*:[ \t]*(.*)$/i;
+// A bare number followed by a slash is a repository owner (for example 2-org/repo#3), not an issue.
+const LEADING_ISSUE_NUMBERS = /^(?:#\d+|\d+(?![\w.-]*\/))(?!\w|\.\d)(?:[\s,;-]+(?:#\d+|\d+(?![\w.-]*\/))(?!\w|\.\d))*/;
+
+function parseFailureAnalysisReferenceLine(line) {
+  const match = line.match(FAILURE_ANALYSIS_REFERENCE_LINE);
+  if (!match) {
+    return null;
+  }
+  const value = match[1].trim();
+  const list = value.match(LEADING_ISSUE_NUMBERS)?.[0] ?? '';
+  return {
+    numbers: (list.match(/\d+/g) || []).map(Number).filter((number) => number > 0),
+    hasOtherText: /[^\s,;-]/.test(value.slice(list.length)),
+  };
+}
+
 function getFailureAnalysisIssueNumbers(body) {
-  const references = [...String(body || '').matchAll(
-    /^[ \t]*(?:[-*+][ \t]*)?(?:related[ \t]+)?(?:failure[ \t_-]*analysis|analysis[ \t_-]*result)(?:[ \t]+issue)?(?:[ \t]+number)?[ \t]*:[ \t]*([^\r\n]*)$/gim
-  )];
-  return [...new Set(
-    references.flatMap((reference) => [...reference[1].matchAll(/#?(\d+)/g)]
-      .map((numberMatch) => Number(numberMatch[1])))
-  )];
+  return [...new Set(String(body || '').split(/\r?\n/)
+    .flatMap((line) => parseFailureAnalysisReferenceLine(line)?.numbers ?? []))];
 }
 
 function updateFailureAnalysisIssueReferences(body, issueNumbers) {
@@ -184,8 +199,11 @@ function updateFailureAnalysisIssueReferences(body, issueNumbers) {
   }
   const lines = String(body || '').split(/\r?\n/);
   const existingReferences = getFailureAnalysisIssueNumbers(body);
-  const referenceLine = /^[ \t]*(?:[-*+][ \t]*)?(?:related[ \t]+)?(?:failure[ \t_-]*analysis|analysis[ \t_-]*result)(?:[ \t]+issue)?(?:[ \t]+number)?[ \t]*:[ \t]*[^\r\n]*$/i;
-  const content = lines.filter((line) => !referenceLine.test(line)).join('\n').trimEnd();
+  // Keep lines that also hold notes or other repositories' references; only pure number lists are merged.
+  const content = lines.filter((line) => {
+    const reference = parseFailureAnalysisReferenceLine(line);
+    return !reference || reference.hasOtherText;
+  }).join('\n').trimEnd();
   const allIssueNumbers = [...new Set([...existingReferences, ...issueNumbers])].sort((a, b) => a - b);
   if (allIssueNumbers.length === 0) {
     return content;
@@ -241,30 +259,58 @@ function getPullRequestIssueNumbers(body, repoContext = null) {
     .sort((left, right) => left - right);
 }
 
+const PULL_REQUEST_RELATIONSHIP = /(?<![A-Za-z0-9]|[A-Za-z0-9][-_])(?:(?<related>related[*_`]*[ \t]+[*_`]*to)|close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?![A-Za-z0-9])[*_`]*[ \t]*:?[*_`]*[ \t]*/gi;
+const PULL_REQUEST_ISSUE_TYPE = /[*_`]*(?:(?<analysis>failure[ \t_-]*analys[ei]s|analysis[ \t_-]*results?)|(?<countermeasure>countermeasures?)|issues?)(?![A-Za-z0-9])[*_`]*[ \t]*:?[*_`]*[ \t]*/iy;
+const PULL_REQUEST_ISSUE_REFERENCE = /[*_`[]*(?:(?:(?<qualifiedOwner>[\w.-]+)\/(?<qualifiedRepo>[\w.-]+))?#(?<shortNumber>\d+)|https?:\/\/github\.com\/(?<urlOwner>[\w.-]+)\/(?<urlRepo>[\w.-]+)\/issues\/(?<urlNumber>\d+))(?![A-Za-z0-9])[*_`]*(?:\]\([^()\s]*\)[*_`]*)?/iy;
+const PULL_REQUEST_REFERENCE_SEPARATOR = /(?:[ \t,;&]|\band\b)+/iy;
+
+function matchAt(pattern, text, position) {
+  pattern.lastIndex = position;
+  return pattern.exec(text);
+}
+
 function getPullRequestIssueReferences(body, repoContext = null) {
-  const numbers = [];
+  const references = [];
   const currentOwner = repoContext?.owner?.toLowerCase();
   const currentRepo = repoContext?.repo?.toLowerCase();
-  const referencePattern = /(?:(?<qualifiedOwner>[\w.-]+)\/(?<qualifiedRepo>[\w.-]+))?#(?<shortNumber>\d+)|https?:\/\/github\.com\/(?<urlOwner>[\w.-]+)\/(?<urlRepo>[\w.-]+)\/issues\/(?<urlNumber>\d+)/g;
-  const relationshipPattern = /^[ \t]*(?:[-*+][ \t]*)?(?:[*_`]*related[*_`]*[ \t]+[*_`]*to[*_`]*(?:[ \t]+(?<issueType>failure[ \t_-]*analysis|analysis[ \t_-]*result|countermeasure))?|close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b[ \t]*:?[ \t]*(.+)$/gim;
-  const description = String(body || '').replace(/<!--[\s\S]*?-->/g, '');
-  for (const relationship of description.matchAll(relationshipPattern)) {
-    const matchedIssueType = relationship.groups.issueType?.toLowerCase().replace(/[ \t_-]+/g, ' ');
-    const issueType = matchedIssueType === 'analysis result' ? 'failure analysis' : matchedIssueType;
-    for (const match of relationship[2].matchAll(referencePattern)) {
+  const description = String(body || '').replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  for (const relationship of description.matchAll(PULL_REQUEST_RELATIONSHIP)) {
+    let position = relationship.index + relationship[0].length;
+    let issueType;
+    // Read only the reference list directly after the keyword; other text ends it.
+    while (true) {
+      let type;
+      while ((type = matchAt(PULL_REQUEST_ISSUE_TYPE, description, position))) {
+        if (type.groups.analysis) {
+          issueType = 'failure analysis';
+        } else if (type.groups.countermeasure) {
+          issueType = 'countermeasure';
+        }
+        position += type[0].length;
+      }
+      const match = matchAt(PULL_REQUEST_ISSUE_REFERENCE, description, position);
+      if (!match) {
+        break;
+      }
+      position += match[0].length;
       const owner = match.groups.qualifiedOwner || match.groups.urlOwner;
       const repo = match.groups.qualifiedRepo || match.groups.urlRepo;
-      if (owner && repo && currentOwner && currentRepo
-        && (owner.toLowerCase() !== currentOwner || repo.toLowerCase() !== currentRepo)) {
-        continue;
+      const isOtherRepository = owner && repo && currentOwner && currentRepo
+        && (owner.toLowerCase() !== currentOwner || repo.toLowerCase() !== currentRepo);
+      if (!isOtherRepository) {
+        references.push({
+          number: Number(match.groups.shortNumber || match.groups.urlNumber),
+          issueType,
+        });
       }
-      numbers.push({
-        number: Number(match.groups.shortNumber || match.groups.urlNumber),
-        issueType,
-      });
+      const separator = matchAt(PULL_REQUEST_REFERENCE_SEPARATOR, description, position);
+      if (!separator) {
+        break;
+      }
+      position += separator[0].length;
     }
   }
-  return numbers;
+  return references;
 }
 
 function addPullRequestIssueReferences(body, issueNumbersByType, repoContext = null) {
@@ -318,11 +364,15 @@ function buildIssueMapRows(analysisIssues, countermeasureIssues, pullRequests, r
   }
 
   const pullRequestReferences = new Map();
+  const countermeasureOnlyPullRequests = new Set();
   for (const pullRequest of pullRequests) {
     const references = new Set(getPullRequestIssueNumbers(pullRequest.body, repoContext));
     const analysisNumbers = [...references].filter((number) => analysisByNumber.has(number));
     const countermeasureNumbers = [...references].filter((number) => countermeasureByNumber.has(number));
     pullRequestReferences.set(pullRequest.number, references);
+    if (analysisNumbers.length === 0) {
+      countermeasureOnlyPullRequests.add(pullRequest.number);
+    }
     for (const analysisNumber of analysisNumbers) {
       for (const countermeasureNumber of countermeasureNumbers) {
         addPair(analysisNumber, countermeasureNumber);
@@ -331,31 +381,37 @@ function buildIssueMapRows(analysisIssues, countermeasureIssues, pullRequests, r
   }
 
   const rows = [];
+  const addRows = (analysisIssue, countermeasureIssue, linkedPullRequests) => {
+    for (const pullRequest of linkedPullRequests.length > 0 ? linkedPullRequests : [null]) {
+      rows.push({ analysisIssue, countermeasureIssue, pullRequest });
+    }
+  };
+  const references = (pullRequest, issueNumber) => (
+    pullRequestReferences.get(pullRequest.number).has(issueNumber)
+  );
   for (const analysisIssue of analysisIssues) {
     const countermeasureNumbers = analysisToCountermeasures.get(analysisIssue.number);
     if (countermeasureNumbers.size === 0) {
-      rows.push({ analysisIssue, countermeasureIssue: null, pullRequest: null });
+      addRows(analysisIssue, null, pullRequests.filter((pullRequest) => (
+        references(pullRequest, analysisIssue.number)
+      )));
       continue;
     }
+    // A PR that references only this Failure Analysis is not shown here: spec.md does not define its row.
     for (const countermeasureNumber of countermeasureNumbers) {
-      const countermeasureIssue = countermeasureByNumber.get(countermeasureNumber);
-      const linkedPullRequests = pullRequests.filter((pullRequest) => (
-        pullRequestReferences.get(pullRequest.number)?.has(analysisIssue.number)
-        && pullRequestReferences.get(pullRequest.number)?.has(countermeasureNumber)
+      addRows(analysisIssue, countermeasureByNumber.get(countermeasureNumber), pullRequests.filter(
+        (pullRequest) => references(pullRequest, countermeasureNumber)
+          && (references(pullRequest, analysisIssue.number)
+            || countermeasureOnlyPullRequests.has(pullRequest.number))
       ));
-      if (linkedPullRequests.length === 0) {
-        rows.push({ analysisIssue, countermeasureIssue, pullRequest: null });
-      } else {
-        for (const pullRequest of linkedPullRequests) {
-          rows.push({ analysisIssue, countermeasureIssue, pullRequest });
-        }
-      }
     }
   }
 
   for (const countermeasureIssue of countermeasureIssues) {
     if (countermeasureToAnalyses.get(countermeasureIssue.number).size === 0) {
-      rows.push({ analysisIssue: null, countermeasureIssue, pullRequest: null });
+      addRows(null, countermeasureIssue, pullRequests.filter((pullRequest) => (
+        references(pullRequest, countermeasureIssue.number)
+      )));
     }
   }
   return rows;

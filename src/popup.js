@@ -3,17 +3,39 @@ const ISSUE_TYPES = {
   COUNTERMEASURE: 'countermeasure',
 };
 
+// First path segments that GitHub reserves for its own pages, so they are never repository owners.
+const RESERVED_GITHUB_PATHS = new Set([
+  'about', 'apps', 'collections', 'enterprises', 'explore', 'features', 'login', 'marketplace',
+  'notifications', 'organizations', 'orgs', 'search', 'settings', 'sponsors', 'stars', 'topics',
+  'trending', 'users',
+]);
+
+function parseRepositoryUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  const [owner, repo] = url.pathname.split('/').filter(Boolean);
+  if (url.hostname !== 'github.com' || !owner || !repo
+    || RESERVED_GITHUB_PATHS.has(owner.toLowerCase())) {
+    return null;
+  }
+  return { owner, repo };
+}
+
+function showStatus(message) {
+  document.getElementById('issue-create-status').textContent = message;
+}
+
 function getCurrentRepoContext() {
   return new Promise((resolve) => {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const activeTab = tabs && tabs[0];
-      const url = activeTab?.url || '';
-      const match = url.match(/github\.com\/([^/]+)\/([^/]+)/i);
-      if (!match) {
-        resolve(null);
-        return;
-      }
-      resolve({ owner: match[1], repo: match[2], tabId: activeTab.id });
+      const repository = parseRepositoryUrl(activeTab?.url || '');
+      showStatus(repository ? '' : 'Open a GitHub repository page first.');
+      resolve(repository && { ...repository, tabId: activeTab.id });
     });
   });
 }
@@ -33,8 +55,7 @@ async function openIssueCreate(type) {
       throw new Error(response?.error || 'Unknown error');
     }
   } catch (error) {
-    document.getElementById('issue-create-status').textContent =
-      `Could not open the creation form: ${error.message}`;
+    showStatus(`Could not open the creation form: ${error.message}`);
   }
 }
 

@@ -531,3 +531,149 @@ test('buildIssueMapRows expands PR links into one row per analysis-countermeasur
     [null, 12, null],
   ]);
 });
+
+test('failure analysis references require the Related prefix', () => {
+  const body = '### countermeasure\n* Content: cool the motor\n* Failure analysis: motor 3 overheats';
+
+  assert.deepEqual(getFailureAnalysisIssueNumbers(body), []);
+  assert.equal(
+    updateFailureAnalysisIssueReferences(body, [2]),
+    `${body}\n\nRelated failure analysis: #2`
+  );
+});
+
+test('failure analysis references read only the leading number list', () => {
+  for (const [value, expected] of [
+    ['#2 (found on 2024-05-10)', [2]],
+    ['other/repo#2', []],
+    ['2-org/repo#3', []],
+    ['#2, other/repo#4', [2]],
+    ['motor 3 overheats', []],
+    ['2, 4; #6 #8 - #10', [2, 4, 6, 8, 10]],
+    ['#2-#4', [2, 4]],
+    ['#4, #4, #2', [4, 2]],
+    ['<!-- insert number 5 -->', []],
+    ['', []],
+  ]) {
+    assert.deepEqual(getFailureAnalysisIssueNumbers(`Related failure analysis: ${value}`), expected, value);
+    assert.deepEqual(getFailureAnalysisIssueNumbers(`* Related analysis result: ${value}`), expected, value);
+  }
+});
+
+test('updateFailureAnalysisIssueReferences keeps notes and references to other repositories', () => {
+  for (const line of [
+    'Related failure analysis: #4 (found on 2024-05-10)',
+    '* Related analysis result: #4, other/repo#9',
+  ]) {
+    const updated = updateFailureAnalysisIssueReferences(`${line}\nRelated failure analysis: #4`, [2]);
+    assert.equal(updated, `${line}\n\nRelated failure analysis: #2, #4`);
+    assert.deepEqual(getFailureAnalysisIssueNumbers(updated).sort(), [2, 4]);
+    assert.equal(updateFailureAnalysisIssueReferences(updated, [2]), updated);
+  }
+});
+
+test('pull request references are read directly after a keyword anywhere in a line', () => {
+  for (const [body, expected] of [
+    ['This PR closes #2 and fixes #10', [2, 10]],
+    ['- [x] Closes #2', [2]],
+    ['Summary: Fixes #2', [2]],
+    ['**Closes** #2', [2]],
+    ['**Closes:** #2', [2]],
+    ['Resolves #2, #4; #6 & #8 and #10 #12', [2, 4, 6, 8, 10, 12]],
+    ['Fixed the layout; see #10 for background', []],
+    ['Closes #2. Unrelated discussion: #10', [2]],
+    ['Related to the login work, not #2', []],
+    ['Related to failure analysis #2 and countermeasure #3', [2, 3]],
+    ['Text <!-- closes #2 --> and <!--\nfixes #4\n--> fixes #6', [6]],
+    ['Closes other/repo#2', []],
+    ['Closes #2, other/repo#3, octo-org/demo#4', [2, 4]],
+    ['Closes https://github.com/octo-org/demo/issues/2', [2]],
+    ['The prefix #2 and hot-fix #3', []],
+    ['Closes\n#2', []],
+  ]) {
+    assert.deepEqual(
+      getPullRequestIssueNumbers(body, { owner: 'octo-org', repo: 'demo' }),
+      expected,
+      body
+    );
+  }
+});
+
+function getRowNumbers(...args) {
+  return buildIssueMapRows(...args).map(({ analysisIssue, countermeasureIssue, pullRequest }) => [
+    analysisIssue?.number ?? null,
+    countermeasureIssue?.number ?? null,
+    pullRequest?.number ?? null,
+  ]);
+}
+
+test('buildIssueMapRows shows a PR that references only a countermeasure in each of its rows', () => {
+  assert.deepEqual(getRowNumbers(
+    [{ number: 2 }, { number: 4 }],
+    [
+      { number: 10, body: 'Related failure analysis: #2, #4' },
+      { number: 11, body: '' },
+    ],
+    [
+      { number: 201, body: 'Closes #10' },
+      { number: 202, body: 'Closes #11' },
+      { number: 203, body: 'Closes #2, #10' },
+    ]
+  ), [
+    [2, 10, 201],
+    [2, 10, 203],
+    [4, 10, 201],
+    [null, 11, 202],
+  ]);
+});
+
+test('buildIssueMapRows shows a PR that references only a Failure Analysis without countermeasures', () => {
+  assert.deepEqual(getRowNumbers(
+    [{ number: 2 }, { number: 4 }],
+    [],
+    [{ number: 201, body: 'Closes #2' }, { number: 202, body: 'Fixes #2' }]
+  ), [
+    [2, null, 201],
+    [2, null, 202],
+    [4, null, null],
+  ]);
+});
+
+test('field parsing splits only table rows on pipes', () => {
+  const result = parseFailureAnalysis(`### failure analysis
+* Failure Mode: valve A | B stuck
+| Failure Cause | worn bearing |
+|---|---|
+| **Severity** | 9 |`);
+
+  assert.equal(result.failureMode, 'valve A | B stuck');
+  assert.equal(result.failureCause, 'worn bearing');
+  assert.equal(result.severity, 9);
+});
+
+test('field parsing accepts bold labels that include the colon', () => {
+  const result = parseFailureAnalysis(`### failure analysis
+* **Failure Mode:** motor
+* **Failure Cause**: bearing
+* Effect: **total** stop
+* **Severity:** 9`);
+
+  assert.equal(result.failureMode, 'motor');
+  assert.equal(result.failureCause, 'bearing');
+  assert.equal(result.effect, '**total** stop');
+  assert.equal(result.severity, 9);
+});
+
+test('pull request references allow an issue type name or a Markdown link after the keyword', () => {
+  const repo = { owner: 'octo', repo: 'demo' };
+  for (const [body, expected] of [
+    ['Closes issue #2', [2]],
+    ['Closes failure analysis #2 and countermeasure #3', [2, 3]],
+    ['Related to failure analysis issue #2', [2]],
+    ['Closes [#2](https://github.com/octo/demo/issues/2), [#3](https://github.com/octo/demo/issues/3)', [2, 3]],
+    ['Closes [other/repo#2](https://github.com/other/repo/issues/2)', []],
+    ['Fixed issues with the layout, see #10', []],
+  ]) {
+    assert.deepEqual(getPullRequestIssueNumbers(body, repo), expected, body);
+  }
+});
