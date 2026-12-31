@@ -50,6 +50,8 @@ git push origin v1.0.0
 
 GitHub Actions runs tests and security checks before packaging and publishing the GitHub Release. Each release includes `issue-map-view-v<version>.zip`, ready to upload to the Chrome Web Store, and `SHA256SUMS.txt` to verify the package. To submit, download the ZIP from the release and upload it in the Chrome Web Store Developer Dashboard.
 
+When a pull request is merged into `main`/`master`, the **Post-merge release** workflow tests the merged code. If the tests pass, it commits the current submission ZIP and `SHA256SUMS.txt` to the `release/` folder. If they fail, it leaves `release/` unchanged and opens an issue labeled `bug` with the cause. The workflow needs permission to push to the base branch, so a branch rule that requires pull requests there will block the `release/` update.
+
 Pull requests and pushes to `main`/`master` run the test suites, extension security checks, and a dependency audit. The security checks reject remotely loaded scripts, inline event handlers, dynamic code evaluation, and overly broad web-accessible resources. They help ensure external scripts or macro-like code cannot be silently injected into the extension package.
 
 ## Configure GitHub access

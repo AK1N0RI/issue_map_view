@@ -1,0 +1,161 @@
+name: Post-merge release
+
+# pull_request_target gives merged pull requests from forks the token permissions needed to report
+# failures. Only code that a maintainer has already merged is checked out, and the job that runs it
+# has a read-only token.
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main, master]
+
+permissions: {}
+
+env:
+  MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+  PR_NUMBER: ${{ github.event.pull_request.number }}
+
+jobs:
+  test:
+    name: Test merged code
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the merged code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.MERGE_SHA }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install test dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-logs"
+          {
+            npm ci --prefix test
+            test/node_modules/.bin/playwright install --with-deps chromium
+          } 2>&1 | tee "$RUNNER_TEMP/test-logs/setup.log"
+
+      - name: Run module, security, and E2E tests
+        run: |
+          failed=0
+          for suite in module security e2e; do
+            echo "::group::$suite"
+            npm run "test:$suite" 2>&1 | tee "$RUNNER_TEMP/test-logs/$suite.log" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
+
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: ${{ runner.temp }}/test-logs
+          if-no-files-found: ignore
+
+  release:
+    name: Store the submission package
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: post-merge-release-${{ github.event.pull_request.base.ref }}
+    env:
+      BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+    steps:
+      - name: Check out the base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+
+      - name: Check that the tested code is still current
+        id: current
+        run: |
+          if git diff --quiet "$MERGE_SHA" HEAD -- . ':(exclude)release'; then
+            echo "value=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$BASE_BRANCH has newer, untested changes. Skipping the package for $MERGE_SHA."
+          fi
+
+      - name: Set up Node.js
+        if: steps.current.outputs.value == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Package the extension
+        if: steps.current.outputs.value == 'true'
+        env:
+          TZ: UTC
+        run: |
+          # Fixed timestamps keep the ZIP identical when the extension source has not changed.
+          find src -exec touch -d '2000-01-01T00:00:00Z' {} +
+          npm run package:extension
+          rm -rf release
+          mkdir release
+          cp dist/issue-map-view-v*.zip dist/SHA256SUMS.txt release/
+
+      - name: Commit the release folder
+        if: steps.current.outputs.value == 'true'
+        run: |
+          git add --all release
+          if git diff --cached --quiet; then
+            echo "The submission package is unchanged."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update extension submission package (PR #$PR_NUMBER)"
+          git push origin "HEAD:$BASE_BRANCH"
+
+  report-failure:
+    name: Report the test failure
+    needs: test
+    if: failure() && needs.test.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out the reporting script
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.MERGE_SHA }}
+          persist-credentials: false
+
+      - name: Download test logs
+        # The logs are missing when the job failed before the tests started.
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: test-logs
+          path: ${{ runner.temp }}/test-logs
+
+      - name: Create or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node scripts/create-test-failure-report.mjs "$RUNNER_TEMP/test-logs" > "$RUNNER_TEMP/report.md"
+          title="Post-merge tests failed for PR #$PR_NUMBER"
+          existing=$(gh issue list --state open --label bug --limit 200 --json number,title \
+            | jq -r --arg title "$title" 'map(select(.title == $title))[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file "$RUNNER_TEMP/report.md"
+          else
+            gh issue create --title "$title" --label bug --body-file "$RUNNER_TEMP/report.md"
+          fi
