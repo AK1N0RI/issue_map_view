@@ -88,7 +88,9 @@ function extractFieldValue(list, fieldLabel) {
   const labels = Array.isArray(fieldLabel) ? fieldLabel : [fieldLabel];
   for (const line of list) {
     for (const label of labels) {
-      const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      // Accept optional spaces around parentheses, such as "Effect (Effect)".
+      const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        .replace(/\\[()]/g, '\\s*$&\\s*');
       const match = line.match(new RegExp(`^\\*+\\s*${escapedLabel}\\s*:\\*+\\s*(.*)$`, 'i'))
         || line.match(new RegExp(`^\\**\\s*${escapedLabel}\\s*\\**\\s*:\\s*(.*)$`, 'i'));
       if (match) {

@@ -677,3 +677,20 @@ test('pull request references allow an issue type name or a Markdown link after 
     assert.deepEqual(getPullRequestIssueNumbers(body, repo), expected, body);
   }
 });
+
+test('parses countermeasure effect fields with spaces around parentheses', () => {
+  const result = parseCountermeasure(`### countermeasure
+* Content: use a stronger gearbox
+* Effect (Effect): 8
+* Effect ( Occurrence ): 2
+* **Effect (Detection):** 3
+* RPN: 48`);
+
+  assert.deepEqual(result, {
+    content: 'use a stronger gearbox',
+    effectImpact: '8',
+    effectOccurrence: 2,
+    effectDetection: 3,
+    rpn: 48,
+  });
+});

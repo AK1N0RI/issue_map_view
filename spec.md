@@ -53,6 +53,7 @@ Items marked with `*` describe external behavior. Items marked with `**` describ
 ### Countermeasures
 
 * Countermeasure rows display the issue number and fields from the `countermeasure` section. Do not display Status, Owner, or Deadline fields.
+* Field names may contain spaces around parentheses, such as `Effect (Effect)`.
 * Countermeasure issues use a `### countermeasure` heading and fields such as:
 
 ```markdown
