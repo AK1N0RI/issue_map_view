@@ -54,6 +54,7 @@ Items marked with `*` describe external behavior. Items marked with `**` describ
 
 * Countermeasure rows display the issue number and fields from the `countermeasure` section. Do not display Status, Owner, or Deadline fields.
 * Field names may contain spaces around parentheses, such as `Effect (Effect)`.
+* When an Effect field describes one rating change, such as "The severity is expected to decrease from 9 to 5.", display the resulting rating first, followed by the original text in parentheses. Do not change the issue body. Other text is displayed as written.
 * Countermeasure issues use a `### countermeasure` heading and fields such as:
 
 ```markdown

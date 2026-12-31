@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   parseFailureAnalysis,
   parseCountermeasure,
+  formatRatedText,
   buildIssueCreateUrl,
   buildIssueCreateApiRequest,
   addFailureAnalysisIssueReference,
@@ -693,4 +694,28 @@ test('parses countermeasure effect fields with spaces around parentheses', () =>
     effectDetection: 3,
     rpn: 48,
   });
+});
+
+test('puts the resulting rating before a description of a rating change', () => {
+  for (const [text, rating] of [
+    ['Smoke is prevented. The effective severity is expected to decrease from 9 to 5.', 5],
+    ['The occurrence rating is expected to decrease from 3 to 2', 2],
+    ['Detection rating: 10 → 1 (after inspection)', null],
+    ['Detection rating: 10 → 1', 1],
+  ]) {
+    assert.equal(formatRatedText(text), rating === null ? text : `${rating} (${text})`);
+  }
+});
+
+test('keeps effect text as written when it has no single clear rating', () => {
+  for (const text of [
+    '', '8', '5 (severity drops from 9 to 5)', 'Improved reliability',
+    'Severity is lower because downtime drops from 9 to 5 hours.',
+    'Detection improves from 3 to 2.5.',
+    'The motor temperature drops from 9 to 5.',
+    'Occurrence changes from 5 to 3. Detection changes from 4 to 2.',
+  ]) {
+    assert.equal(formatRatedText(text), text);
+  }
+  assert.equal(formatRatedText(7), '7');
 });

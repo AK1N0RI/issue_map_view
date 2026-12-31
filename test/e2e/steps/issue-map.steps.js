@@ -94,6 +94,13 @@ Given('the repository URL is {string}', function (repositoryPath) {
   this.repositoryPath = repositoryPath;
 });
 
+const LONG_EFFECT = `${'The motor stops before smoke occurs. '.repeat(12)}The severity is expected to decrease from 9 to 5.`;
+
+Given('Countermeasure issue {int} describes a severity change from 9 to 5 after a long text', function (issueNumber) {
+  const issue = this.fixtures.countermeasureIssues.find(({ number }) => number === issueNumber);
+  issue.body = issue.body.replace('Improved reliability', LONG_EFFECT);
+});
+
 When('I open the Issues Map', async function () {
   await this.openIssueMap();
 });
@@ -187,6 +194,13 @@ Then('the long cell is 100 pixels wide, clamped to 8 lines, and has the full-tex
   assert.equal(await text.evaluate((element) => getComputedStyle(element).webkitLineClamp), '8');
   assert.equal(await text.evaluate((element) => Math.round(element.parentElement.getBoundingClientRect().width)), 100);
   assert.equal(await text.evaluate((element) => element.scrollHeight > element.clientHeight), true);
+});
+
+Then('the Effect cell starts with the rating 5 and keeps the full text in the tooltip', async function () {
+  const text = this.page.locator('.issue-map-cell-text').filter({ hasText: LONG_EFFECT });
+  await text.waitFor();
+  assert.equal(await text.getAttribute('title'), `5 (${LONG_EFFECT})`);
+  assert.equal(await text.textContent(), `5 (${LONG_EFFECT})`);
 });
 
 Then('the one-to-one relationship warning is hidden', async function () {

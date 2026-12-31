@@ -1354,8 +1354,10 @@ function createIssueMapPage() {
 
       row.appendChild(createIssueNumberCell(countermeasureIssue));
       const countermeasureValues = countermeasure
-        ? [countermeasure.content, countermeasure.effectImpact,
-            countermeasure.effectOccurrence, countermeasure.effectDetection,
+        ? [countermeasure.content,
+            utilities.formatRatedText(countermeasure.effectImpact),
+            utilities.formatRatedText(countermeasure.effectOccurrence),
+            utilities.formatRatedText(countermeasure.effectDetection),
             countermeasure.rpn]
         : null;
       if (countermeasureValues) {

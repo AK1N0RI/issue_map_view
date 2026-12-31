@@ -345,6 +345,21 @@ function addPullRequestIssueReferences(body, issueNumbersByType, repoContext = n
   return `${content}${content ? '\n\n' : ''}${additions}`;
 }
 
+// Puts the resulting rating first so that it stays visible when a long cell is truncated.
+// Only a 1-10 rating change that ends its clause counts, such as "expected to decrease from 9 to 5.".
+function formatRatedText(value) {
+  const text = String(value ?? '');
+  if (/^\d/.test(text)) {
+    return text;
+  }
+  const rating = '(?:10|[1-9])';
+  const changes = [...text.matchAll(new RegExp(
+    `\\b(?:severity|occurrence|detection|rating)\\b[^.;]*?(?:\\bfrom\\s+${rating}\\s+to|\\b${rating}\\s*(?:→|->))\\s*(${rating})(?=\\s*(?:[.;,)](?!\\d)|$))`,
+    'gi'
+  ))];
+  return changes.length === 1 ? `${changes[0][1]} (${text})` : text;
+}
+
 function buildIssueMapRows(analysisIssues, countermeasureIssues, pullRequests, repoContext = null) {
   const analysisByNumber = new Map(analysisIssues.map((issue) => [issue.number, issue]));
   const countermeasureByNumber = new Map(countermeasureIssues.map((issue) => [issue.number, issue]));
@@ -443,5 +458,6 @@ export {
   getPullRequestIssueNumbers,
   addPullRequestIssueReferences,
   buildIssueMapRows,
+  formatRatedText,
   getRepoContextFromPath,
 };

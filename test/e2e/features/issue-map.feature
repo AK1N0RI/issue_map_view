@@ -16,6 +16,12 @@ Feature: GitHub Issues Map
     When I open the Issues Map
     Then the long cell is 100 pixels wide, clamped to 8 lines, and has the full-text tooltip
 
+  Scenario: Show the resulting rating before a long Effect description
+    Given the repository has Failure Analysis issue 2 and Countermeasure issue 10 linked to it
+    And Countermeasure issue 10 describes a severity change from 9 to 5 after a long text
+    When I open the Issues Map
+    Then the Effect cell starts with the rating 5 and keeps the full text in the tooltip
+
   Scenario: Display the relationship warning when one PR links multiple Countermeasures
     Given the repository has Failure Analysis issue 2 and Countermeasures 10 and 11 linked to it
     And pull request 20 references Failure Analysis 2 and Countermeasures 10 and 11
