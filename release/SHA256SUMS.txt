@@ -1,1 +1,1 @@
-08d8da48e7e54fbc972f26cae867cbd0174713c521f6a0aa6f2e425c8e96756e  issue-map-view-v1.0.0.zip
+a63a0694f9e98b41c9e6aad0ab619fdf2d9a61378b721ed699893c5368176afe  issue-map-view-v1.0.1.zip
