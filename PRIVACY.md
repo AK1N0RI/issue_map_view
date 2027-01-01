@@ -1,7 +1,7 @@
 # Privacy Policy
 
 **Issue Map View**  
-**Effective date: November 23, 2026**
+**Effective date: January 1, 2027**
 
 Issue Map View is a Chrome extension that displays relationships between GitHub Failure Analysis issues, Countermeasures, and pull requests. This policy explains what information the extension handles and how it is used.
 
@@ -25,6 +25,8 @@ Issue Map View does not include advertising, analytics, or tracking functionalit
 ## Local storage and retention
 
 The PAT and temporary Issue Map data are stored using Chrome's `storage.session` storage. Issue Map data is cached for up to five minutes for reuse. Session storage is cleared when the browser session ends or the extension is reloaded, disabled, or updated. Removing or changing the PAT also clears the Issue Map cache. The PAT can be removed at any time using **Remove token** in the extension settings.
+
+When you select **Export CSV**, the displayed rows are saved as a file on your computer. The extension does not send this file anywhere. It remains until you delete it, and clearing the session or uninstalling the extension does not remove it.
 
 Information already created or updated in GitHub remains in your GitHub account and is governed by GitHub's policies. To change or delete that information, use GitHub.
 

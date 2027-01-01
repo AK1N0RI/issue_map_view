@@ -56,7 +56,7 @@ export function buildFailureReport({ logs, prNumber, prUrl, mergeSha, runUrl }) 
     ? causes.map(({ name, cause }) => `### ${name}\n\n${toCodeBlock(cause)}`)
     : ['No cause could be extracted from the test logs. See the workflow run for details.'];
   return [
-    'Tests failed after a pull request was merged. The `release` folder was not updated.',
+    'Tests failed after a pull request was merged. No release was published.',
     [
       `- Pull request: [#${prNumber}](${prUrl})`,
       `- Merge commit: ${mergeSha}`,

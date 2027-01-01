@@ -1,5 +1,6 @@
 const ISSUE_FIELDS = {
   FAILURE_ANALYSIS: {
+    level: 'Level',
     failureMode: 'Failure Mode',
     failureCause: 'Failure Cause',
     failureCategory: 'Failure Classification',
@@ -16,12 +17,14 @@ const ISSUE_FIELDS = {
     effectOccurrence: 'Effect(Occurrence)',
     effectDetection: 'Effect(Detection)',
     rpn: 'RPN',
+    verification: 'Verification',
   },
 };
 
 const ISSUE_CREATE_BODIES = {
   failure_analysis: `### failure analysis
 <!-- do not edit predefined fields -->
+* Level: <!-- optional: Product, HW, or SW -->
 * Failure Mode: <!-- insert failure mode -->
 * Failure Cause: <!-- insert failure cause -->
 * Failure Classification: <!-- insert failure classification -->
@@ -37,7 +40,8 @@ const ISSUE_CREATE_BODIES = {
 * Effect(Effect): <!-- insert countermeasure effect on effect -->
 * Effect(Occurrence): <!-- insert countermeasure effect on occurrence -->
 * Effect(Detection): <!-- insert countermeasure effect on detection -->
-* RPN: <!-- insert countermeasure RPN -->`,
+* RPN: <!-- insert countermeasure RPN -->
+* Verification: <!-- optional: Passed or Failed (test ID, date, URL) -->`,
 };
 
 const PULL_REQUEST_RELATIONSHIP_GUIDANCE = `<!-- Issue Map relationship guidance
@@ -110,10 +114,23 @@ function extractNumberValue(list, fieldLabel) {
   return Number.isFinite(number) ? number : value;
 }
 
+// Returns the level with an optional part name, such as "SW (motor control)". Other values are not guessed.
+function parseLevel(value) {
+  const match = value.match(/^(product|製品|hw|sw)\s*(?:[(（]\s*(.*?)\s*[)）])?$/i);
+  if (!match) {
+    return '';
+  }
+  const level = match[1] === '製品' || match[1].toLowerCase() === 'product'
+    ? 'Product'
+    : match[1].toUpperCase();
+  return match[2] ? `${level} (${match[2]})` : level;
+}
+
 function parseFailureAnalysis(markdown) {
   const list = parseBulletList(markdown, ['failure analysis', 'analysis result']);
 
   return {
+    level: parseLevel(extractFieldValue(list, ISSUE_FIELDS.FAILURE_ANALYSIS.level)),
     failureMode: extractFieldValue(list, ISSUE_FIELDS.FAILURE_ANALYSIS.failureMode),
     failureCause: extractFieldValue(list, ISSUE_FIELDS.FAILURE_ANALYSIS.failureCause),
     failureCategory: extractFieldValue(list, ISSUE_FIELDS.FAILURE_ANALYSIS.failureCategory),
@@ -135,6 +152,7 @@ function parseCountermeasure(markdown) {
     effectOccurrence: extractNumberValue(list, ['Effect(Occurrence)', ISSUE_FIELDS.COUNTERMEASURE.effectOccurrence]),
     effectDetection: extractNumberValue(list, ['Effect(Detection)', ISSUE_FIELDS.COUNTERMEASURE.effectDetection]),
     rpn: extractNumberValue(list, ISSUE_FIELDS.COUNTERMEASURE.rpn),
+    verification: extractFieldValue(list, ISSUE_FIELDS.COUNTERMEASURE.verification),
   };
 }
 
@@ -173,11 +191,15 @@ function addFailureAnalysisIssueReference(body, issueNumber) {
 }
 
 const FAILURE_ANALYSIS_REFERENCE_LINE = /^[ \t]*(?:[-*+][ \t]*)?related[ \t]+(?:failure[ \t_-]*analysis|analysis[ \t_-]*result)(?:[ \t]+issue)?(?:[ \t]+number)?[ \t]*:[ \t]*(.*)$/i;
+// Written in the lower-level Failure Analysis, for example "Causes failure analysis: #4".
+const CAUSED_FAILURE_ANALYSIS_LINE = new RegExp(
+  FAILURE_ANALYSIS_REFERENCE_LINE.source.replace('related', 'causes'), 'i'
+);
 // A bare number followed by a slash is a repository owner (for example 2-org/repo#3), not an issue.
 const LEADING_ISSUE_NUMBERS = /^(?:#\d+|\d+(?![\w.-]*\/))(?!\w|\.\d)(?:[\s,;-]+(?:#\d+|\d+(?![\w.-]*\/))(?!\w|\.\d))*/;
 
-function parseFailureAnalysisReferenceLine(line) {
-  const match = line.match(FAILURE_ANALYSIS_REFERENCE_LINE);
+function parseFailureAnalysisReferenceLine(line, pattern = FAILURE_ANALYSIS_REFERENCE_LINE) {
+  const match = line.match(pattern);
   if (!match) {
     return null;
   }
@@ -189,9 +211,44 @@ function parseFailureAnalysisReferenceLine(line) {
   };
 }
 
-function getFailureAnalysisIssueNumbers(body) {
+function getFailureAnalysisIssueNumbers(body, pattern = FAILURE_ANALYSIS_REFERENCE_LINE) {
   return [...new Set(String(body || '').split(/\r?\n/)
-    .flatMap((line) => parseFailureAnalysisReferenceLine(line)?.numbers ?? []))];
+    .flatMap((line) => parseFailureAnalysisReferenceLine(line, pattern)?.numbers ?? []))];
+}
+
+function getCausedFailureAnalysisNumbers(issue) {
+  return getFailureAnalysisIssueNumbers(issue.body, CAUSED_FAILURE_ANALYSIS_LINE)
+    .filter((number) => number !== issue.number);
+}
+
+// Links each Failure Analysis to the upper-level ones it causes (effects) and the lower-level ones causing it (causes).
+function buildFailureAnalysisLinks(rows) {
+  const analysisByNumber = new Map();
+  // A Failure Analysis is covered when it or anything below it has a Countermeasure.
+  const covered = new Set();
+  for (const { analysisIssue, countermeasureIssue } of rows) {
+    if (analysisIssue) {
+      analysisByNumber.set(analysisIssue.number, analysisIssue);
+      if (countermeasureIssue) {
+        covered.add(analysisIssue.number);
+      }
+    }
+  }
+  const links = new Map([...analysisByNumber].map(([number, issue]) => [number, {
+    effects: getCausedFailureAnalysisNumbers(issue)
+      .map((target) => ({ number: target, issue: analysisByNumber.get(target) ?? null })),
+    causes: [],
+  }]));
+  // Numbers added while iterating are visited too, and a Set never repeats one, so cycles end.
+  for (const number of covered) {
+    links.get(number).effects.filter(({ issue }) => issue).forEach((effect) => covered.add(effect.number));
+  }
+  for (const [number, issue] of analysisByNumber) {
+    for (const effect of links.get(number).effects) {
+      links.get(effect.number)?.causes.push({ number, issue, hasCountermeasure: covered.has(number) });
+    }
+  }
+  return links;
 }
 
 function updateFailureAnalysisIssueReferences(body, issueNumbers) {
@@ -390,9 +447,35 @@ function checkCountermeasureRpn({ effectImpact, effectOccurrence, effectDetectio
   };
 }
 
+function getIssueStateText(issue) {
+  if (issue?.state === 'open') {
+    return 'Open';
+  }
+  if (issue?.state !== 'closed') {
+    return '';
+  }
+  return {
+    not_planned: 'Closed (not planned)',
+    duplicate: 'Closed (duplicate)',
+  }[issue.state_reason] ?? 'Closed';
+}
+
+function getPullRequestStateText(pullRequest) {
+  if (pullRequest?.merged_at) {
+    return 'Merged';
+  }
+  if (pullRequest?.state === 'open') {
+    return pullRequest.draft ? 'Draft' : 'Open';
+  }
+  return pullRequest?.state === 'closed' ? 'Closed' : '';
+}
+
 const ISSUE_MAP_ROW_CHECKS = {
   noCountermeasure: ({ analysisIssue, countermeasureIssue }) => (
     Boolean(analysisIssue) && !countermeasureIssue
+  ),
+  unfinishedCountermeasure: ({ countermeasureIssue }) => (
+    Boolean(countermeasureIssue) && getIssueStateText(countermeasureIssue) !== 'Closed'
   ),
   noPullRequest: ({ pullRequest }) => !pullRequest,
   ratingProblem: ({ analysisIssue, countermeasureIssue }) => {
@@ -403,17 +486,32 @@ const ISSUE_MAP_ROW_CHECKS = {
       || (countermeasureIssue && checkCountermeasureRpn(countermeasureIssue.parsed).isMismatch)
     );
   },
+  notVerified: ({ countermeasureIssue }) => (
+    Boolean(countermeasureIssue) && !/^passed(?![\w-])/i.test(countermeasureIssue.parsed.verification ?? '')
+  ),
 };
+
+const ISSUE_MAP_LEVELS = ['Product', 'HW', 'SW', 'Not set'];
+
+function getRowLevel({ analysisIssue }) {
+  return analysisIssue && (analysisIssue.parsed.level?.split(' ')[0] || 'Not set');
+}
+
+function countIssueMapRowLevels(rows) {
+  return Object.fromEntries(ISSUE_MAP_LEVELS
+    .map((level) => [level, rows.filter((row) => getRowLevel(row) === level).length]));
+}
 
 function countIssueMapRowChecks(rows) {
   return Object.fromEntries(Object.entries(ISSUE_MAP_ROW_CHECKS)
     .map(([name, check]) => [name, rows.filter(check).length]));
 }
 
-function filterIssueMapRows(rows, { keyword = '', checks = [] } = {}) {
+function filterIssueMapRows(rows, { keyword = '', checks = [], level = '' } = {}) {
   const words = keyword.toLowerCase().split(/\s+/).filter(Boolean);
   return rows.filter((row) => {
-    if (!checks.every((name) => ISSUE_MAP_ROW_CHECKS[name](row))) {
+    if (!checks.every((name) => ISSUE_MAP_ROW_CHECKS[name](row))
+      || (level && getRowLevel(row) !== level)) {
       return false;
     }
     const analysis = row.analysisIssue?.parsed;
@@ -509,6 +607,59 @@ function buildIssueMapRows(analysisIssues, countermeasureIssues, pullRequests, r
   return rows;
 }
 
+// Splits a value into text and http(s) URLs so that only the URLs become links.
+function splitTextByUrls(value) {
+  return String(value ?? '').split(/(https?:\/\/[^\s<>"'()（）,，、。]*[^\s<>"'()（）,，、。.;:])/i).filter(Boolean)
+    .map((text) => ({ text, isUrl: /^https?:\/\//i.test(text) }));
+}
+
+function formatCsvCell(value) {
+  const text = String(value ?? '');
+  // Spreadsheets would run such text as a formula. Full-width signs also count in some locales.
+  const safeText = typeof value === 'string' && /^\s*[=+\-@＝＋－＠]|^[\t\r\n]/.test(text) ? `'${text}` : text;
+  return /[",\r\n]/.test(safeText) ? `"${safeText.replace(/"/g, '""')}"` : safeText;
+}
+
+// Pass every loaded row's links, because a displayed row can refer to one hidden by the filters.
+function buildIssueMapCsv(rows, links, { pullRequestsUnavailable = false } = {}) {
+  const describe = ({ number, issue, hasCountermeasure }) => (
+    `#${number} ${issue ? issue.title : 'not found'}${hasCountermeasure === false ? ' (No countermeasure)' : ''}`
+  );
+  const issueColumns = (name, key, getStateText) => [
+    [`${name} Number`, (row) => row[key]?.number],
+    [`${name} Title`, (row) => row[key]?.title],
+    [`${name} URL`, (row) => row[key]?.html_url],
+    [`${name} State`, (row) => getStateText(row[key])],
+    [`${name} Created`, (row) => row[key]?.created_at],
+  ];
+  const fieldColumns = (prefix, key, fields) => Object.entries(fields)
+    .map(([field, label]) => [`${prefix}${label}`, (row) => row[key]?.parsed[field]]);
+  const linkColumn = (name, direction) => [name, ({ analysisIssue }) => (
+    analysisIssue && links.get(analysisIssue.number)[direction].map(describe).join('\n')
+  )];
+  const columns = [
+    ...issueColumns('Failure Analysis', 'analysisIssue', getIssueStateText),
+    ...fieldColumns('', 'analysisIssue', ISSUE_FIELDS.FAILURE_ANALYSIS),
+    ['RPN', ({ analysisIssue }) => analysisIssue && calculateRpn(
+      analysisIssue.parsed.severity, analysisIssue.parsed.occurrence, analysisIssue.parsed.detection
+    )],
+    linkColumn('Caused By Failure Analyses', 'causes'),
+    linkColumn('Causes Failure Analyses', 'effects'),
+    ...issueColumns('Countermeasure', 'countermeasureIssue', getIssueStateText),
+    ...fieldColumns('Countermeasure ', 'countermeasureIssue', ISSUE_FIELDS.COUNTERMEASURE),
+    ['Countermeasure Calculated RPN', ({ countermeasureIssue }) => (
+      countermeasureIssue && checkCountermeasureRpn(countermeasureIssue.parsed).calculated
+    )],
+    ...issueColumns('PR', 'pullRequest', getPullRequestStateText),
+  ];
+  if (pullRequestsUnavailable) {
+    columns.find(([name]) => name === 'PR Number')[1] = () => 'unavailable';
+  }
+  const lines = [columns.map(([name]) => name), ...rows.map((row) => columns.map(([, getValue]) => getValue(row)))];
+  // The byte order mark makes Excel read the file as UTF-8.
+  return `\uFEFF${lines.map((cells) => `${cells.map(formatCsvCell).join(',')}\r\n`).join('')}`;
+}
+
 function getRepoContextFromPath(pathname) {
   const parts = (pathname || '/').split('/').filter(Boolean);
   if (parts.length < 2) {
@@ -536,7 +687,13 @@ export {
   formatRatedText,
   calculateRpn,
   checkCountermeasureRpn,
+  getIssueStateText,
+  getPullRequestStateText,
+  buildFailureAnalysisLinks,
+  splitTextByUrls,
+  buildIssueMapCsv,
   countIssueMapRowChecks,
+  countIssueMapRowLevels,
   filterIssueMapRows,
   getRepoContextFromPath,
 };

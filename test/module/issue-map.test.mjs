@@ -8,6 +8,12 @@ import {
   calculateRpn,
   checkCountermeasureRpn,
   countIssueMapRowChecks,
+  countIssueMapRowLevels,
+  getIssueStateText,
+  getPullRequestStateText,
+  buildFailureAnalysisLinks,
+  splitTextByUrls,
+  buildIssueMapCsv,
   filterIssueMapRows,
   buildIssueCreateUrl,
   buildIssueCreateApiRequest,
@@ -92,6 +98,7 @@ test('parseFailureAnalysis reads the English fields from the creation template',
 `);
 
   assert.deepEqual(result, {
+    level: '',
     failureMode: 'motor does not start',
     failureCause: 'worn bearing',
     failureCategory: 'mechanical',
@@ -135,6 +142,7 @@ test('parseCountermeasure extracts measure data from markdown', () => {
     effectOccurrence: 7,
     effectDetection: 3,
     rpn: 189,
+    verification: '',
   });
 });
 
@@ -155,6 +163,7 @@ test('parseCountermeasure reads the English fields from the creation template', 
     effectOccurrence: 2,
     effectDetection: 1,
     rpn: 18,
+    verification: '',
   });
 });
 
@@ -192,6 +201,7 @@ test('buildIssueCreateUrl adds the failure_analysis label for issue creation', (
   assert.equal(parsedUrl.searchParams.get('labels'), 'failure_analysis');
   assert.equal(parsedUrl.searchParams.get('body'), `### failure analysis
 <!-- do not edit predefined fields -->
+* Level: <!-- optional: Product, HW, or SW -->
 * Failure Mode: <!-- insert failure mode -->
 * Failure Cause: <!-- insert failure cause -->
 * Failure Classification: <!-- insert failure classification -->
@@ -218,7 +228,8 @@ test('buildIssueCreateUrl adds the countermeasure template and label', () => {
 * Effect(Effect): <!-- insert countermeasure effect on effect -->
 * Effect(Occurrence): <!-- insert countermeasure effect on occurrence -->
 * Effect(Detection): <!-- insert countermeasure effect on detection -->
-* RPN: <!-- insert countermeasure RPN -->`);
+* RPN: <!-- insert countermeasure RPN -->
+* Verification: <!-- optional: Passed or Failed (test ID, date, URL) -->`);
 });
 
 test('buildIssueCreateUrl includes a supplied title and body', () => {
@@ -697,6 +708,7 @@ test('parses countermeasure effect fields with spaces around parentheses', () =>
     effectOccurrence: 2,
     effectDetection: 3,
     rpn: 48,
+    verification: '',
   });
 });
 
@@ -760,7 +772,9 @@ test('counts and filters map rows by review checks and keywords', () => {
   ];
   const find = (filters) => filterIssueMapRows(rows, filters).map((row) => rows.indexOf(row));
 
-  assert.deepEqual(countIssueMapRowChecks(rows), { noCountermeasure: 1, noPullRequest: 3, ratingProblem: 2 });
+  assert.deepEqual(countIssueMapRowChecks(rows), {
+    noCountermeasure: 1, unfinishedCountermeasure: 3, noPullRequest: 3, ratingProblem: 2, notVerified: 3,
+  });
   assert.deepEqual(find(), [0, 1, 2, 3]);
   assert.deepEqual(find({ checks: ['noCountermeasure'] }), [1]);
   assert.deepEqual(find({ checks: ['noPullRequest', 'ratingProblem'] }), [1, 2]);
@@ -769,4 +783,185 @@ test('counts and filters map rows by review checks and keywords', () => {
   assert.deepEqual(find({ keyword: '#1' }), [0]);
   assert.deepEqual(find({ keyword: '36' }), [0, 2]);
   assert.deepEqual(find({ keyword: 'missing' }), []);
+});
+
+test('describes the GitHub state of issues and pull requests', () => {
+  for (const [issue, expected] of [
+    [{ state: 'open' }, 'Open'],
+    [{ state: 'open', state_reason: 'reopened' }, 'Open'],
+    [{ state: 'closed', state_reason: 'completed' }, 'Closed'],
+    [{ state: 'closed', state_reason: null }, 'Closed'],
+    [{ state: 'closed', state_reason: 'other' }, 'Closed'],
+    [{ state: 'closed', state_reason: 'not_planned' }, 'Closed (not planned)'],
+    [{ state: 'closed', state_reason: 'duplicate' }, 'Closed (duplicate)'],
+    [{ state: 'unknown' }, ''],
+    [{}, ''],
+    [null, ''],
+  ]) {
+    assert.equal(getIssueStateText(issue), expected);
+  }
+  for (const [pullRequest, expected] of [
+    [{ state: 'open', draft: false }, 'Open'],
+    [{ state: 'open', draft: true }, 'Draft'],
+    [{ state: 'closed', merged_at: null }, 'Closed'],
+    [{ state: 'closed', merged_at: '2026-01-01T00:00:00Z' }, 'Merged'],
+    [{ merged_at: '2026-01-01T00:00:00Z' }, 'Merged'],
+    [{}, ''],
+    [null, ''],
+  ]) {
+    assert.equal(getPullRequestStateText(pullRequest), expected);
+  }
+});
+
+test('finds Countermeasures that are not closed as completed or not verified', () => {
+  const find = (check, countermeasure) => filterIssueMapRows([{
+    analysisIssue: null,
+    countermeasureIssue: countermeasure && { number: 1, parsed: {}, ...countermeasure },
+    pullRequest: { number: 2, merged_at: '2026-01-01T00:00:00Z' },
+  }], { checks: [check] }).length === 1;
+  const isUnfinished = (issue) => find('unfinishedCountermeasure', issue);
+  assert.equal(isUnfinished({ state: 'open' }), true);
+  assert.equal(isUnfinished({ state: 'closed', state_reason: 'not_planned' }), true);
+  assert.equal(isUnfinished({ state: 'closed', state_reason: 'duplicate' }), true);
+  assert.equal(isUnfinished({}), true);
+  assert.equal(isUnfinished({ state: 'closed', state_reason: 'completed' }), false);
+  assert.equal(isUnfinished({ state: 'closed' }), false);
+  assert.equal(isUnfinished(null), false);
+
+  const isNotVerified = (verification) => find('notVerified', { state: 'closed', parsed: { verification } });
+  for (const value of ['Passed', 'passed (TEST-1)', 'Passed（TEST-1）', 'Passed: TEST-1']) {
+    assert.equal(isNotVerified(value), false, value);
+  }
+  for (const value of ['', undefined, 'Failed (TEST-1)', 'Not passed', 'Passedish', 'TBD']) {
+    assert.equal(isNotVerified(value), true, value);
+  }
+  assert.equal(find('notVerified', null), false);
+});
+
+test('reads and filters the optional Failure Analysis level without guessing', () => {
+  const level = (value) => parseFailureAnalysis(`### failure analysis\n* Level: ${value}\n* Severity: 9`).level;
+  for (const [value, expected] of [
+    ['Product', 'Product'], ['製品', 'Product'], ['製品（昇降台）', 'Product (昇降台)'],
+    ['hw', 'HW'], ['SW (モーター制御)', 'SW (モーター制御)'], ['sw(motor)', 'SW (motor)'],
+    ['', ''], ['<!-- optional: Product, HW, or SW -->', ''], ['System', ''], ['HW or SW', ''], ['SWitch', ''],
+  ]) {
+    assert.equal(level(value), expected, value);
+  }
+  const rows = ['Product', 'SW (motor)', '', 'HW'].map((value, index) => ({
+    analysisIssue: { number: index + 1, parsed: { level: value } }, countermeasureIssue: null, pullRequest: null,
+  })).concat({ analysisIssue: null, countermeasureIssue: { number: 9, parsed: {} }, pullRequest: null });
+  assert.deepEqual(countIssueMapRowLevels(rows), { Product: 1, HW: 1, SW: 1, 'Not set': 1 });
+  const find = (filters) => filterIssueMapRows(rows, filters).map((row) => rows.indexOf(row));
+  assert.deepEqual(find({ level: 'SW' }), [1]);
+  assert.deepEqual(find({ level: 'Not set' }), [2]);
+  assert.deepEqual(find({ level: 'HW', checks: ['noCountermeasure'], keyword: '#1' }), []);
+  assert.deepEqual(find({ level: '' }), [0, 1, 2, 3, 4]);
+});
+
+test('links Failure Analyses across levels and checks the whole branch for Countermeasures', () => {
+  const analysis = (number, reference = '') => ({
+    number, title: `FA ${number}`, parsed: {}, body: `### failure analysis\n* Severity: 1\n\n${reference}`,
+  });
+  const analyses = [
+    analysis(1),
+    analysis(2),
+    analysis(3, 'Causes failure analysis: #1'),
+    analysis(4, 'causes analysis result: #2'),
+    analysis(5, '* Causes failure analysis: #1, 2; #99'),
+    analysis(6, 'Causes failure analysis: #4'),
+    analysis(7, 'Causes failure analysis: #7, #8'),
+    analysis(8, 'Causes failure analysis: #7'),
+    analysis(9, '<!-- Causes failure analysis: #1 -->\nRelated failure analysis: #1'),
+  ];
+  const rows = buildIssueMapRows(analyses, [
+    { number: 20, title: 'CM', body: 'Related failure analysis: #6', parsed: {} },
+  ], []);
+  const links = buildFailureAnalysisLinks(rows);
+  const causes = (number) => links.get(number).causes
+    .map((cause) => [cause.number, cause.hasCountermeasure]);
+  const effects = (number) => links.get(number).effects.map((effect) => [effect.number, effect.issue?.title ?? null]);
+  assert.deepEqual(causes(1), [[3, false], [5, false]]);
+  // #4 has no Countermeasure itself, but #6 below it does.
+  assert.deepEqual(causes(2), [[4, true], [5, false]]);
+  assert.deepEqual(causes(4), [[6, true]]);
+  assert.deepEqual(effects(5), [[1, 'FA 1'], [2, 'FA 2'], [99, null]]);
+  assert.deepEqual(effects(7), [[8, 'FA 8']]);
+  assert.deepEqual(causes(7), [[8, false]]);
+  assert.deepEqual(links.get(9), { effects: [], causes: [] });
+  // The new reference is not a Countermeasure link.
+  assert.deepEqual(getFailureAnalysisIssueNumbers(analyses[2].body), []);
+});
+
+test('turns only http URLs in a verification record into links', () => {
+  const { verification } = parseCountermeasure(
+    '### countermeasure\n* Verification: Passed (TEST-044, 2027-02-10, https://example.com/r?id=1.)'
+  );
+  assert.deepEqual(splitTextByUrls(verification), [
+    { text: 'Passed (TEST-044, 2027-02-10, ', isUrl: false },
+    { text: 'https://example.com/r?id=1', isUrl: true },
+    { text: '.)', isUrl: false },
+  ]);
+  assert.deepEqual(splitTextByUrls('javascript:alert(1)'), [{ text: 'javascript:alert(1)', isUrl: false }]);
+  assert.deepEqual(splitTextByUrls(''), []);
+});
+
+// Reads quoted cells so that the tests see what a spreadsheet would.
+function readCsv(csv) {
+  const rows = [[]];
+  for (const [, quoted, plain, end] of csv.matchAll(/(?:"((?:[^"]|"")*)"|([^",\r\n]*))(,|\r\n)/g)) {
+    rows.at(-1).push(quoted?.replaceAll('""', '"') ?? plain);
+    if (end !== ',') {
+      rows.push([]);
+    }
+  }
+  const [names, ...records] = rows.slice(0, -1);
+  return records.map((cells) => {
+    assert.equal(cells.length, names.length);
+    return Object.fromEntries(names.map((name, index) => [name, cells[index]]));
+  });
+}
+
+test('buildIssueMapCsv keeps full values, links, and dates and disarms formulas', () => {
+  const longText = `過電流, "停止"\n${'x'.repeat(2000)}`;
+  const issue = (number, body, parse) => ({
+    number, title: `=Title ${number}`, body, html_url: `https://github.com/o/r/issues/${number}`,
+    state: 'open', created_at: '2026-12-01T00:00:00Z', parsed: parse(body),
+  });
+  const upper = issue(1, '### failure analysis\n* Level: Product\n* Failure Mode: @SUM(A1)\n* Severity: 9\n* Occurrence: 2\n* Detection: 3', parseFailureAnalysis);
+  const lower = issue(2, 'Causes failure analysis: #1, #99', parseFailureAnalysis);
+  lower.parsed.failureMode = longText;
+  const countermeasure = issue(3, '### countermeasure\n* Content: -1+1\n* Effect(Effect): 9\n* Effect(Occurrence): 1\n* Effect(Detection): 2\n* Verification: Passed (T-1)\n\nRelated failure analysis: #1', parseCountermeasure);
+  const pullRequest = {
+    number: 4, title: '＝1+1', body: 'Closes #3', html_url: 'https://github.com/o/r/pull/4',
+    merged_at: '2026-12-02T00:00:00Z', created_at: '2026-12-01T12:00:00Z',
+  };
+  const rows = buildIssueMapRows([upper, lower], [countermeasure], [pullRequest]);
+  const links = buildFailureAnalysisLinks(rows);
+  const csv = buildIssueMapCsv(rows, links);
+  assert.ok(csv.startsWith('\uFEFFFailure Analysis Number,'));
+  const [first, second, ...rest] = readCsv(csv.slice(1));
+  assert.deepEqual(rest, []);
+  assert.equal(first['Failure Analysis Title'], "'=Title 1");
+  assert.equal(first['Failure Analysis URL'], 'https://github.com/o/r/issues/1');
+  assert.equal(first['Failure Analysis State'], 'Open');
+  assert.equal(first['Failure Analysis Created'], '2026-12-01T00:00:00Z');
+  assert.equal(first.Level, 'Product');
+  assert.equal(first['Failure Mode'], "'@SUM(A1)");
+  assert.equal(first.RPN, '54');
+  assert.equal(first['Caused By Failure Analyses'], '#2 =Title 2 (No countermeasure)');
+  assert.equal(first['Countermeasure Number'], '3');
+  assert.equal(first['Countermeasure Content'], "'-1+1");
+  assert.equal(first['Countermeasure Calculated RPN'], '18');
+  assert.equal(first['Countermeasure Verification'], 'Passed (T-1)');
+  assert.equal(first['PR Number'], '4');
+  assert.equal(first['PR Title'], "'＝1+1");
+  assert.equal(first['PR State'], 'Merged');
+  assert.equal(second['Failure Mode'], longText);
+  assert.equal(second['Causes Failure Analyses'], '#1 =Title 1\n#99 not found');
+  assert.equal(second['Countermeasure Number'], '');
+
+  // Only the given rows are written, even when they refer to hidden ones.
+  const [filtered, ...others] = readCsv(buildIssueMapCsv([rows[0]], links, { pullRequestsUnavailable: true }).slice(1));
+  assert.deepEqual(others, []);
+  assert.equal(filtered['PR Number'], 'unavailable');
 });

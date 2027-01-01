@@ -206,7 +206,7 @@ Feature: GitHub Issues Map
   Scenario: Filter rows that need attention and keep the filter after an edit
     Given the repository has rows to review before a design review
     When I open the Issues Map
-    Then the filters show "No countermeasure (1), No PR (3), Rating problems (2)"
+    Then the filters show "No countermeasure (1), Unfinished countermeasure (1), No PR (3), Rating problems (2), Not verified (2)"
     When I filter by "Rating problems"
     Then the Failure Analysis numbers are listed as "#2, #4"
     And the filter result is "Showing 2 of 3 rows"
@@ -220,12 +220,19 @@ Feature: GitHub Issues Map
     When I enter the filter keyword "no such text"
     Then the map body shows "No rows match the filters."
     And the filter result is "Showing 0 of 3 rows"
+    And the map cannot be exported
+
+  Scenario: Find Countermeasures that are not finished
+    Given the repository has rows to review before a design review
+    When I open the Issues Map
+    And I filter by "Unfinished countermeasure"
+    Then the Failure Analysis numbers are listed as "#2"
 
   Scenario: Do not report missing pull requests when they could not be loaded
     Given the repository has rows to review before a design review
     And listing pull requests fails
     When I open the Issues Map without waiting for the summary
-    Then the filters show "No countermeasure (1), No PR (unavailable), Rating problems (2)"
+    Then the filters show "No countermeasure (1), Unfinished countermeasure (1), No PR (unavailable), Rating problems (2), Not verified (2)"
     And the "No PR" filter is disabled
 
   Scenario: Keep the empty state when a pull request is linked before the map refreshes
@@ -233,3 +240,35 @@ Feature: GitHub Issues Map
     When I open the Issues Map
     And a pull request is linked from the empty map
     Then the map filters are hidden
+
+  Scenario: Show states, levels, and verification below each number
+    Given the repository has Failure Analyses for the product, hardware, and software
+    When I open the Issues Map
+    Then the Failure Analysis number cell of row 5 shows "#5 | Open | Level: SW (モーター制御)"
+    And the Countermeasure number cell of row 5 shows "#8 | Closed (not planned) | Verification: Passed (TEST-044, 2027-02-10, https://example.com/TEST-044)"
+    And the PR cell of row 5 shows "#21 | Merged"
+    And the verification record links to "https://example.com/TEST-044"
+    When I filter by "Not verified"
+    Then the Countermeasure numbers are listed as "#9"
+
+  Scenario: Trace a failure from software to the product
+    Given the repository has Failure Analyses for the product, hardware, and software
+    When I open the Issues Map
+    Then the Failure Cause cell of row 1 shows "原因 1 | ← #3 昇降台の故障 3 No countermeasure | ← #5 昇降台の故障 5"
+    And the Failure Cause cell of row 2 shows "原因 2 | ← #4 昇降台の故障 4"
+    And the Failure Cause cell of row 3 shows "原因 3"
+    And the Effect cell of row 5 shows "影響 5 | → #1 昇降台の故障 1 | → #99 not found"
+    And the Effect cell of row 6 shows "影響 6 | → #4 昇降台の故障 4"
+    When I follow the link "#4 昇降台の故障 4" in the Effect of row 6
+    Then the open issue title is "昇降台の故障 4"
+
+  Scenario: Filter by level and export the displayed rows
+    Given the repository has Failure Analyses for the product, hardware, and software
+    When I open the Issues Map
+    And I select the level "HW (2)"
+    Then the Failure Analysis numbers are listed as "#3, #4"
+    And exporting saves 2 rows containing "#1 昇降台の故障 1"
+    When I select the level "SW (2)"
+    And I filter by "Unfinished countermeasure"
+    Then the Failure Analysis numbers are listed as "#5"
+    And exporting saves 1 row containing "'=割り込みに移す"
