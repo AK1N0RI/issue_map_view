@@ -27,6 +27,8 @@ Scenarios are derived from `spec.md` and cover:
 - Issues Map navigation and display of parsed Failure Analysis and Countermeasure fields.
 - One row for each referenced Failure Analysis–Countermeasure–PR combination.
 - The PR 1:1 relationship warning and omission of removed Countermeasure fields.
+- GitHub states, levels, verification records, and links between Failure Analyses.
+- Filtering by condition and level, and exporting the displayed rows to CSV.
 - Countermeasure creation through the drawer and automatic map refresh.
 - Selecting an existing PR and linking issues through the drawer.
 

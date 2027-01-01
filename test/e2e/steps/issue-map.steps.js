@@ -1,5 +1,6 @@
 import { Given, When, Then } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { createIssue } from '../support/world.js';
 
 Given('the repository has Failure Analysis issue {int} and Countermeasure issue {int} linked to it', function (analysisNumber, countermeasureNumber) {
@@ -416,7 +417,7 @@ Then('no drawer is open and the page can scroll', async function () {
 Then(/^the (Failure Analysis|Countermeasure) numbers are listed as "([^"]*)"$/, async function (issueType, expected) {
   const cellSelector = issueType === 'Countermeasure' ? 'td:nth-child(12)' : 'td:first-child';
   const numbers = await this.page.locator(`#issue-map-view-table tbody tr > ${cellSelector}`)
-    .allTextContents();
+    .evaluateAll((cells) => cells.map((cell) => cell.querySelector('a')?.textContent ?? ''));
   assert.equal(numbers.join(', '), expected);
 });
 
@@ -426,7 +427,10 @@ Given('the repository has rows to review before a design review', function () {
   const countermeasure = (number, analysisNumber, rpn) => createIssue(number, `Countermeasure ${number}`, 'countermeasure',
     `### countermeasure\n* Content: Content ${number}\n* Effect(Effect): 5\n* Effect(Occurrence): 2\n* Effect(Detection): 2\n* RPN: ${rpn}\n\nRelated failure analysis: #${analysisNumber}`);
   this.fixtures.analysisIssues = [analysis(2, 8), analysis(3, 8), analysis(4, '')];
-  this.fixtures.countermeasureIssues = [countermeasure(10, 2, 60), countermeasure(11, 3, 20)];
+  this.fixtures.countermeasureIssues = [
+    { ...countermeasure(10, 2, 60), state: 'open' },
+    { ...countermeasure(11, 3, 20), state: 'closed', state_reason: 'completed' },
+  ];
   this.fixtures.pullRequests = [];
 });
 
@@ -488,4 +492,75 @@ When('a pull request is linked from the empty map', async function () {
 Then('the map filters are hidden', async function () {
   assert.equal(await this.page.getByRole('group', { name: 'Filter Issues Map rows' }).count(), 0);
   assert.equal(await this.page.getByText('No rows match the filters.').count(), 0);
+});
+
+Given('the repository has Failure Analyses for the product, hardware, and software', function () {
+  const analysis = (number, level, cause) => ({
+    ...createIssue(number, `昇降台の故障 ${number}`, 'failure_analysis',
+      `### failure analysis\n* Level: ${level}\n* Failure Mode: 故障モード ${number}\n* Failure Cause: 原因 ${number}\n* Effect: 影響 ${number}\n* Severity: 9\n* Occurrence: 3\n* Detection: 2${cause ? `\n\nCauses failure analysis: ${cause}` : ''}`),
+    state: 'open',
+    created_at: '2026-12-01T00:00:00Z',
+  });
+  this.fixtures.analysisIssues = [
+    analysis(1, 'Product'), analysis(2, '製品'), analysis(3, 'hw', '#1'),
+    analysis(4, 'HW', '#2'), analysis(5, 'SW (モーター制御)', '#1, #99'), analysis(6, 'SW', '#4'),
+  ];
+  this.fixtures.countermeasureIssues = [
+    {
+      ...createIssue(8, '対策 8', 'countermeasure', '### countermeasure\n* Content: =割り込みに移す\n* Verification: Passed (TEST-044, 2027-02-10, https://example.com/TEST-044)\n\nRelated failure analysis: #5'),
+      state: 'closed', state_reason: 'not_planned',
+    },
+    {
+      ...createIssue(9, '対策 9', 'countermeasure', '### countermeasure\n* Content: 順序を直す\n* Verification: Failed (TEST-045)\n\nRelated failure analysis: #6'),
+      state: 'closed', state_reason: 'completed',
+    },
+  ];
+  this.fixtures.pullRequests = [{
+    number: 21, title: '制御を直す', body: 'Related to countermeasure #8', state: 'closed',
+    merged_at: '2026-12-20T00:00:00Z', html_url: 'https://github.com/octo-org/demo-repo/pull/21',
+  }];
+});
+
+Then(/^the (Failure Analysis number|Failure Cause|Effect|Countermeasure number|PR) cell of row (\d+) shows "([^"]*)"$/, async function (name, number, expected) {
+  const column = { 'Failure Analysis number': 1, 'Failure Cause': 3, Effect: 7, 'Countermeasure number': 12, PR: 18 }[name];
+  const cell = this.page.locator(`#issue-map-view-table tbody tr:nth-child(${number}) > td:nth-child(${column})`);
+  await cell.waitFor();
+  const parts = await cell.evaluate((element) => [...element.children].map((child) => child.textContent));
+  assert.equal(parts.join(' | '), expected);
+});
+
+When('I follow the link {string} in the Effect of row {int}', async function (text, number) {
+  await this.page.locator(`#issue-map-view-table tbody tr:nth-child(${number}) > td:nth-child(7)`)
+    .getByText(text, { exact: true }).click();
+  await this.page.getByRole('button', { name: 'Save changes' }).waitFor();
+});
+
+Then('the open issue title is {string}', async function (expected) {
+  assert.equal(await this.page.getByRole('textbox', { name: 'Issue title' }).inputValue(), expected);
+});
+
+When('I select the level {string}', async function (level) {
+  await this.page.getByRole('combobox', { name: 'Filter by level' }).selectOption({ label: level });
+});
+
+Then('the verification record links to {string}', async function (url) {
+  const link = this.page.locator(`#issue-map-view-table a[href="${url}"]`);
+  assert.equal(await link.getAttribute('target'), '_blank');
+  assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+});
+
+Then('exporting saves {int} row(s) containing {string}', async function (count, expected) {
+  const [download] = await Promise.all([
+    this.page.waitForEvent('download'),
+    this.page.getByRole('button', { name: 'Export CSV' }).click(),
+  ]);
+  assert.match(download.suggestedFilename(), /^issue-map-octo-org-demo-repo-\d{4}-\d{2}-\d{2}\.csv$/);
+  const content = await readFile(await download.path(), 'utf8');
+  assert.equal(content.charCodeAt(0), 0xfeff);
+  assert.equal(content.trimEnd().split('\r\n').length, count + 1);
+  assert.ok(content.includes(expected), content);
+});
+
+Then('the map cannot be exported', async function () {
+  assert.equal(await this.page.getByRole('button', { name: 'Export CSV' }).isDisabled(), true);
 });

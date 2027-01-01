@@ -16,6 +16,9 @@
 - **Keep your workflow in GitHub:** Create and link issues and pull requests from drawers in the map, then continue working in the repository.
 - **Use the FMEA information you already track:** Failure Mode, Cause, Classification, Preventive Measure, Detection Method, Effect, Severity, Occurrence, and Detection are shown alongside Countermeasure details and RPN.
 - **Check risk before a review:** RPN is calculated for each Failure Analysis, and a Countermeasure RPN that does not match its ratings is flagged. Filter the map to rows with no Countermeasure, no pull request, or rating problems.
+- **Follow a failure from software to the product:** Give each Failure Analysis a level (Product, HW, or SW) and link it to the higher-level failure it causes. Causes without a Countermeasure are marked.
+- **See what is finished and verified:** GitHub states and verification results appear below each number. Filter to Countermeasures that are unfinished or not verified.
+- **Share the map outside GitHub:** Export the displayed rows to a CSV file for reviews and records.
 - **Stay current while editing:** Issue changes update the map, and pull request relationships are reflected when you return to it.
 
 ## See it in action
@@ -33,6 +36,14 @@ Issue Map View uses GitHub issues as the source of truth:
 | Failure Analysis | `failure_analysis` | Identifies the failure mode, cause, risk, and detection information |
 | Countermeasure | `countermeasure` | Links to one or more Failure Analyses with `Related failure analysis: #<number>` |
 | Pull request | — | Links to issues with `Related to failure analysis #<number>` and `Related to countermeasure #<number>` |
+
+Optional lines add more detail:
+
+| Write in | Line | Meaning |
+| --- | --- | --- |
+| Failure Analysis | `* Level: SW (motor control)` | The level: `Product`, `HW`, or `SW`, with an optional component name |
+| Lower-level Failure Analysis | `Causes failure analysis: #<number>` | The higher-level failure that this failure causes |
+| Countermeasure | `* Verification: Passed (TEST-044, 2027-02-10, <URL>)` | The confirmed result: `Passed` or `Failed`, with details |
 
 New issues use the `failure_analysis` label and Failure Analysis terminology. Existing issues using the legacy `analysis_result` label, heading, or relationship syntax continue to be recognized.
 
