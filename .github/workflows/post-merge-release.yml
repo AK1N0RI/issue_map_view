@@ -147,6 +147,29 @@ jobs:
           git commit -m "Update extension submission package (PR #$PR_NUMBER)"
           git push origin "HEAD:$BASE_BRANCH"
 
+      - name: Publish the package on the Releases page
+        if: steps.current.outputs.value == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="v$(node -p "require('./src/manifest.json').version")"
+          node scripts/verify-release-version.mjs "$tag"
+          commit=$(git rev-parse HEAD)
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            gh release create "$tag" release/* --target "$commit" --title "$tag" --generate-notes
+            exit 0
+          fi
+          if gh release download "$tag" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/published" \
+            && cmp -s "$RUNNER_TEMP/published/SHA256SUMS.txt" release/SHA256SUMS.txt; then
+            echo "Release $tag already has this package."
+            exit 0
+          fi
+          # Until the version changes, its release follows the latest merged code.
+          gh release upload "$tag" release/* --clobber
+          gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$tag" -f sha="$commit" -F force=true > /dev/null
+          echo "Updated release $tag to $commit."
+
   report-failure:
     name: Report the test failure
     needs: [find-pull-request, test]

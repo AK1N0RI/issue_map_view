@@ -42,16 +42,16 @@ For local development, clone or download this repository, open `chrome://extensi
 
 ## Releases
 
-The extension version is maintained in both `package.json` and `src/manifest.json`; CI verifies they match. A release is created by pushing a version tag that exactly matches the manifest, for example:
+When a pull request is merged into `main`/`master`, the **Post-merge release** workflow tests the merged code. If the tests pass, it stores the submission package in two places:
 
-```sh
-git tag v1.0.0
-git push origin v1.0.0
-```
+- the [Releases page](https://github.com/AK1N0RI/issue_map_view/releases), under the tag `v<version>`
+- the `release/` folder of the base branch
 
-GitHub Actions runs tests and security checks before packaging and publishing the GitHub Release. Each release includes `issue-map-view-v<version>.zip`, ready to upload to the Chrome Web Store, and `SHA256SUMS.txt` to verify the package. To submit, download the ZIP from the release and upload it in the Chrome Web Store Developer Dashboard.
+Each contains `issue-map-view-v<version>.zip`, ready to upload in the Chrome Web Store Developer Dashboard, and `SHA256SUMS.txt` to verify the package. If the tests fail, both stay unchanged and an issue labeled `bug` is opened with the cause.
 
-When a pull request is merged into `main`/`master`, the **Post-merge release** workflow tests the merged code. If the tests pass, it commits the current submission ZIP and `SHA256SUMS.txt` to the `release/` folder. If they fail, it leaves `release/` unchanged and opens an issue labeled `bug` with the cause. The workflow needs permission to push to the base branch, so a branch rule that requires pull requests there will block the `release/` update.
+The extension version is maintained in both `package.json` and `src/manifest.json`, and they must match. Raise both in a pull request to publish a new release. While the version stays the same, each merge that changes the extension replaces the files and moves the tag of the existing release.
+
+The workflow needs permission to push to the base branch, so a branch rule that requires pull requests there will block both updates.
 
 Pull requests and pushes to `main`/`master` run the test suites, extension security checks, and a dependency audit. The security checks reject remotely loaded scripts, inline event handlers, dynamic code evaluation, and overly broad web-accessible resources. They help ensure external scripts or macro-like code cannot be silently injected into the extension package.
 
