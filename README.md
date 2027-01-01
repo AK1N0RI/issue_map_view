@@ -49,9 +49,9 @@ When a pull request is merged into `main`/`master`, the **Post-merge release** w
 
 Each contains `issue-map-view-v<version>.zip`, ready to upload in the Chrome Web Store Developer Dashboard, and `SHA256SUMS.txt` to verify the package. If the tests fail, both stay unchanged and an issue labeled `bug` is opened with the cause.
 
-The extension version is maintained in both `package.json` and `src/manifest.json`, and they must match. Raise both in a pull request to publish a new release. While the version stays the same, each merge that changes the extension replaces the files and moves the tag of the existing release.
+After publishing, the workflow raises the patch version on the base branch for the next release, such as `1.0.1` to `1.0.2`. Every merged pull request therefore gets its own release, and between merges the source version is one ahead of the latest release. To raise the major or minor version, change it in both `package.json` and `src/manifest.json` in a pull request; the two must match.
 
-The workflow needs permission to push to the base branch, so a branch rule that requires pull requests there will block both updates.
+The workflow needs permission to push to the base branch, so a branch rule that requires pull requests there will block these updates.
 
 Pull requests and pushes to `main`/`master` run the test suites, extension security checks, and a dependency audit. The security checks reject remotely loaded scripts, inline event handlers, dynamic code evaluation, and overly broad web-accessible resources. They help ensure external scripts or macro-like code cannot be silently injected into the extension package.
 
