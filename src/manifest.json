@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Issue Map View",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "GitHub issue-based FMEA and countermeasure visualization tool.",
   "permissions": [
     "storage",
