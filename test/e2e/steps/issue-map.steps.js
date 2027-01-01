@@ -86,6 +86,21 @@ Given('pull request {int} has no issue references', function (pullRequestNumber)
   this.setUnlinkedPullRequest(pullRequestNumber);
 });
 
+Given('GitHub renders the repository navigation as a list', function () {
+  this.useListNavigation = true;
+});
+
+Given('the repository URL is {string}', function (repositoryPath) {
+  this.repositoryPath = repositoryPath;
+});
+
+const LONG_EFFECT = `${'The motor stops before smoke occurs. '.repeat(12)}The severity is expected to decrease from 9 to 5.`;
+
+Given('Countermeasure issue {int} describes a severity change from 9 to 5 after a long text', function (issueNumber) {
+  const issue = this.fixtures.countermeasureIssues.find(({ number }) => number === issueNumber);
+  issue.body = issue.body.replace('Improved reliability', LONG_EFFECT);
+});
+
 When('I open the Issues Map', async function () {
   await this.openIssueMap();
 });
@@ -181,6 +196,13 @@ Then('the long cell is 100 pixels wide, clamped to 8 lines, and has the full-tex
   assert.equal(await text.evaluate((element) => element.scrollHeight > element.clientHeight), true);
 });
 
+Then('the Effect cell starts with the rating 5 and keeps the full text in the tooltip', async function () {
+  const text = this.page.locator('.issue-map-cell-text').filter({ hasText: LONG_EFFECT });
+  await text.waitFor();
+  assert.equal(await text.getAttribute('title'), `5 (${LONG_EFFECT})`);
+  assert.equal(await text.textContent(), `5 (${LONG_EFFECT})`);
+});
+
 Then('the one-to-one relationship warning is hidden', async function () {
   assert.equal(await this.page.getByRole('note').count(), 0);
 });
@@ -188,6 +210,24 @@ Then('the one-to-one relationship warning is hidden', async function () {
 Then('the repository content is visible and the Issues Map is closed', async function () {
   await this.page.locator('#repository-content').waitFor({ state: 'visible' });
   assert.equal(await this.page.locator('#issue-map-view-table').count(), 0);
+});
+
+Then('the repository navigation tabs are {string}', async function (names) {
+  // Wait for a mutation-triggered update before checking that the tab is not duplicated.
+  await this.page.evaluate(() => document.body.appendChild(document.createElement('div')));
+  const texts = await this.page.locator('nav a').allTextContents();
+  assert.deepEqual(texts.map((text) => text.trim()), names.split(', '));
+});
+
+Then('only the {string} tab is selected', async function (name) {
+  const selected = await this.page.locator('nav a[aria-current]').allTextContents();
+  assert.deepEqual(selected.map((text) => text.trim()), [name]);
+});
+
+Then('the Issues Map tab is styled like the other tabs', async function () {
+  const tab = this.page.getByRole('tab', { name: 'Issues Map' });
+  assert.equal(await tab.evaluate((link) => link.classList.contains('nav-link')), true);
+  assert.equal(await tab.evaluate((link) => link.parentElement.className), 'nav-item');
 });
 
 Then('the Issues Map tab and view are not displayed', async function () {
@@ -374,8 +414,78 @@ Then('no drawer is open and the page can scroll', async function () {
 });
 
 Then(/^the (Failure Analysis|Countermeasure) numbers are listed as "([^"]*)"$/, async function (issueType, expected) {
-  const cellSelector = issueType === 'Countermeasure' ? 'td:nth-child(11)' : 'td:first-child';
+  const cellSelector = issueType === 'Countermeasure' ? 'td:nth-child(12)' : 'td:first-child';
   const numbers = await this.page.locator(`#issue-map-view-table tbody tr > ${cellSelector}`)
     .allTextContents();
   assert.equal(numbers.join(', '), expected);
+});
+
+Given('the repository has rows to review before a design review', function () {
+  const analysis = (number, severity) => createIssue(number, `Failure Analysis ${number}`, 'failure_analysis',
+    `### failure analysis\n* Failure Mode: Failure mode ${number}\n* Severity: ${severity}\n* Occurrence: 6\n* Detection: 3`);
+  const countermeasure = (number, analysisNumber, rpn) => createIssue(number, `Countermeasure ${number}`, 'countermeasure',
+    `### countermeasure\n* Content: Content ${number}\n* Effect(Effect): 5\n* Effect(Occurrence): 2\n* Effect(Detection): 2\n* RPN: ${rpn}\n\nRelated failure analysis: #${analysisNumber}`);
+  this.fixtures.analysisIssues = [analysis(2, 8), analysis(3, 8), analysis(4, '')];
+  this.fixtures.countermeasureIssues = [countermeasure(10, 2, 60), countermeasure(11, 3, 20)];
+  this.fixtures.pullRequests = [];
+});
+
+Then('the RPN cells of Failure Analysis {int} are {string} and {string}', async function (number, before, after) {
+  const row = this.page.locator('#issue-map-view-table tbody tr')
+    .filter({ has: this.page.getByRole('link', { name: `(#${number})` }) });
+  await row.waitFor();
+  assert.deepEqual(await row.locator('td').evaluateAll((cells) => [cells[10], cells[16]]
+    .map((cell) => cell.textContent)), [before, after]);
+});
+
+Then('the filters show {string}', async function (expected) {
+  const labels = this.page.getByRole('group', { name: 'Filter Issues Map rows' }).locator('label');
+  await labels.first().waitFor();
+  assert.equal((await labels.allTextContents()).join(', '), expected);
+});
+
+When('I filter by {string}', async function (label) {
+  await this.page.getByRole('checkbox', { name: label }).check();
+});
+
+When('I enter the filter keyword {string}', async function (keyword) {
+  await this.page.getByRole('searchbox', { name: 'Filter by keyword or issue number' }).fill(keyword);
+});
+
+Then('the filter result is {string}', async function (expected) {
+  await this.page.getByText(expected, { exact: true }).waitFor();
+});
+
+Then('the map body shows {string}', async function (expected) {
+  assert.equal(await this.page.locator('#issue-map-view-table tbody').textContent(), expected);
+});
+
+Given('listing pull requests fails', function () {
+  this.fixtures.pullRequestsError = 'Service unavailable';
+});
+
+Then('the {string} filter is disabled', async function (label) {
+  assert.equal(await this.page.getByRole('checkbox', { name: label }).isDisabled(), true);
+});
+
+When('I open the Issues Map without waiting for the summary', async function () {
+  await this.openIssueMap({ waitForLoad: false });
+});
+
+Given('the repository has no issues in the loaded map', function () {
+  this.fixtures.analysisIssues = [];
+  this.fixtures.countermeasureIssues = [];
+  this.fixtures.pullRequests = [{ number: 20, title: 'Add fuse', body: '', state: 'open', html_url: 'https://github.com/octo-org/demo-repo/pull/20' }];
+});
+
+When('a pull request is linked from the empty map', async function () {
+  await this.page.evaluate(() => {
+    const map = [...document.querySelectorAll('*')].find((element) => element.updatePullRequest);
+    map.updatePullRequest(window.__issueMapTestState.pullRequests[0]);
+  });
+});
+
+Then('the map filters are hidden', async function () {
+  assert.equal(await this.page.getByRole('group', { name: 'Filter Issues Map rows' }).count(), 0);
+  assert.equal(await this.page.getByText('No rows match the filters.').count(), 0);
 });

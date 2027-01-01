@@ -15,6 +15,7 @@
 - **Understand the relationships at a glance:** Each row brings related GitHub issues and PRs together, including one-to-many relationships.
 - **Keep your workflow in GitHub:** Create and link issues and pull requests from drawers in the map, then continue working in the repository.
 - **Use the FMEA information you already track:** Failure Mode, Cause, Classification, Preventive Measure, Detection Method, Effect, Severity, Occurrence, and Detection are shown alongside Countermeasure details and RPN.
+- **Check risk before a review:** RPN is calculated for each Failure Analysis, and a Countermeasure RPN that does not match its ratings is flagged. Filter the map to rows with no Countermeasure, no pull request, or rating problems.
 - **Stay current while editing:** Issue changes update the map, and pull request relationships are reflected when you return to it.
 
 ## See it in action

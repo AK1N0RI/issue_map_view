@@ -20,6 +20,25 @@ const repositoryHtml = `<!doctype html>
     </main>
   </body>
 </html>`;
+// GitHub's current markup: tabs are list items and links use the canonical letter case.
+const tabHtml = (path, name, attributes = '') => `<li class="nav-item"><a class="nav-link" href="/octo-org/demo-repo${path}" ${attributes}>
+          <span data-component="icon"></span><span data-component="text">${name}</span></a></li>`;
+const listRepositoryHtml = `<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Fixture repository</title></head>
+  <body>
+    <nav aria-label="Repository">
+      <ul role="list">
+        <li role="presentation" aria-hidden="true"></li>
+        ${tabHtml('', 'Code', 'aria-current="page"')}
+        ${tabHtml('/issues', 'Issues')}
+        ${tabHtml('/pulls', 'Pull requests')}
+        ${tabHtml('/actions', 'Actions')}
+      </ul>
+    </nav>
+    <main><section id="repository-content"><h1>Repository content</h1></section></main>
+  </body>
+</html>`;
 const incompleteRepositoryHtml = `<!doctype html>
 <html lang="en">
   <head><meta charset="utf-8"><title>Repository settings</title></head>
@@ -85,7 +104,11 @@ class IssueMapWorld {
         return;
       }
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      response.end(requestPath.endsWith('/settings') ? incompleteRepositoryHtml : repositoryHtml);
+      if (requestPath.endsWith('/settings')) {
+        response.end(incompleteRepositoryHtml);
+      } else {
+        response.end(this.useListNavigation ? listRepositoryHtml : repositoryHtml);
+      }
     });
     await new Promise((resolve, reject) => {
       this.server.once('error', reject);
@@ -99,7 +122,7 @@ class IssueMapWorld {
     await this.page.addInitScript((initialFixtures) => {
       window.__issueMapTestState = structuredClone(initialFixtures);
     }, this.fixtures);
-    await this.page.goto(`${this.baseUrl}/octo-org/demo-repo`);
+    await this.page.goto(`${this.baseUrl}${this.repositoryPath || '/octo-org/demo-repo'}`);
     await this.page.addScriptTag({ path: path.join(projectRoot, 'src/content.js') });
     await this.page.getByRole('tab', { name: 'Issues Map' }).click();
     await this.page.locator('#issue-map-view-table tbody tr').first().waitFor();
@@ -176,7 +199,9 @@ class IssueMapWorld {
             }
             if (message.type === 'FETCH_REPOSITORY_PULL_REQUESTS') {
               state().pullRequestFetchCount += 1;
-              return { ok: true, pullRequests: state().pullRequests };
+              return state().pullRequestsError
+                ? { ok: false, error: state().pullRequestsError }
+                : { ok: true, pullRequests: state().pullRequests };
             }
             if (message.type === 'FETCH_ISSUE_DETAILS') {
               const issue = [...state().analysisIssues, ...state().countermeasureIssues]

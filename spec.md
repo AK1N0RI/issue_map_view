@@ -10,7 +10,7 @@ Items marked with `*` describe external behavior. Items marked with `**` describ
 * Selecting Issues Map displays it as a standalone view while preserving repository navigation; it is not appended below the existing repository page.
 * Browser back and forward navigation returns to the previous view, and opening the URL directly displays the same view.
 * **Use a Manifest V3 content script to modify the GitHub DOM.**
-* **Find the repository navigation containing Code, Issues, and Pull requests, then insert an Issues Map link between Issues and Pull requests.**
+* **Find the repository navigation containing Code, Issues, and Pull requests, then insert an Issues Map link between Issues and Pull requests. Support tabs rendered as list items or as direct children, and compare repository paths without regard to letter case.**
 * **Use the existing tab role and link styling, avoid duplicate menu items by ID, and use a MutationObserver if the navigation is not ready at initial render.**
 * The menu and Issues Map view follow GitHub's repository navigation, page, and footer styles. Use a table-like icon; do not override the menu's text color, background, or border. GitHub's default selected state is used.
 * Selecting the menu navigates to the `#issue-map-view` route, hides the original repository content, and retains repository navigation and GitHub's shared layout.
@@ -20,7 +20,7 @@ Items marked with `*` describe external behavior. Items marked with `**` describ
 * Display Failure Analyses, Countermeasures, and pull requests in a spreadsheet-like table styled like GitHub's issue pages, with approximately two-thirds of their font size.
 * Keep each table column fixed at 100px wide. Row height grows with wrapped content up to eight lines; longer cell text is truncated with an ellipsis, and hovering over the cell displays its full text in a tooltip.
 * The first row contains the columns "Failure Analysis Number", "Failure Analysis", "Countermeasure Number", "Countermeasure", and "PR".
-* The second row contains field headings. Failure Analysis fields are "Failure Mode", "Failure Cause", "Failure Classification", "Preventive Measure", "Detection Method", "Effect", "Severity", "Occurrence", and "Detection". Countermeasure fields are "Content", "Effect(Effect)", "Effect(Occurrence)", "Effect(Detection)", and "RPN".
+* The second row contains field headings. Failure Analysis fields are "Failure Mode", "Failure Cause", "Failure Classification", "Preventive Measure", "Detection Method", "Effect", "Severity", "Occurrence", "Detection", and "RPN". Countermeasure fields are "Content", "Effect(Effect)", "Effect(Occurrence)", "Effect(Detection)", and "RPN".
 * Starting with the third row, cells display values parsed from each GitHub issue body. If the Failure Analysis's Failure Mode or Countermeasure's Content is missing, display the issue title instead.
 * Display each issue number as a link. Selecting it opens the issue drawer without navigating away. The drawer displays the title, body, labels, assignees, Projects v2, milestone, and change history. The title, body, labels, assignees, Projects v2, and milestone can be edited and saved.
 * Link Countermeasures to Failure Analyses using issue numbers in the Countermeasure body after `Related failure analysis:`. Do not infer relationships from issue number order or row position. Multiple issue numbers may be separated by commas, semicolons, spaces, or hyphens. Display a Countermeasure in the row of every referenced Failure Analysis. Multiple Countermeasures may link to one Failure Analysis. Countermeasures with no valid existing references appear in standalone rows with an empty Failure Analysis cell.
@@ -28,6 +28,14 @@ Items marked with `*` describe external behavior. Items marked with `**` describ
 * Display this warning above the Issue Map: "Countermeasures and PRs are expected to have a 1:1 relationship. A PR linked to multiple Countermeasures is repeated for each Failure Analysis–Countermeasure combination."
 * The PR column displays a link to each associated PR. Empty PR cells provide "Create new" and "Link" actions. "Create new" opens GitHub's compare page in a new tab. "Link" opens a drawer where users select an existing PR and one or more Failure Analyses and Countermeasures; save the selections by appending `Related to failure analysis #<number>` and `Related to countermeasure #<number>` references to the PR description, preserving existing references. Add a short optional HTML comment explaining this relationship syntax; users may remove the comment without affecting relationship parsing.
 * The "Link" button opens a GitHub-styled drawer listing issues labeled `countermeasure`. Select the Failure Analysis and one or more Countermeasures, then choose "Link selected countermeasures" to save the Failure Analysis issue number in each selected Countermeasure body. Preserve existing links, remove duplicates, and sort numbers in ascending order using the format `Related failure analysis: #2, #4`. When opened from a row, preselect that row's Failure Analysis.
+
+### RPN and filters
+
+* The Failure Analysis RPN is calculated as Severity × Occurrence × Detection; it is not a field in the issue body. Leave it empty unless all three ratings are whole numbers from 1 to 10. A rating may be followed by a description, such as `7 (rated moderate-high)`. Do not calculate from a change such as `8 -> 3`.
+* Calculate the Countermeasure RPN from Effect(Effect), Effect(Occurrence), and Effect(Detection) in the same way. If it differs from the RPN in the issue body, keep the recorded value and show a warning with the calculated value. If the issue has no RPN, display the calculated value marked "(calculated)". If any rating cannot be read, do not calculate or warn. Never change the issue body.
+* Filter rows above the table by keyword and by "No countermeasure", "No PR", and "Rating problems". Show how many of all rows each condition matches and how many rows are displayed. Conditions are combined with AND, as are multiple keywords. Keywords match issue and PR numbers, titles, displayed fields, and calculated RPNs without regard to letter case. `#2` matches number 2 but not 20.
+* "Rating problems" matches a Failure Analysis whose RPN cannot be calculated or a Countermeasure whose recorded RPN does not match.
+* Filters use the loaded data without additional requests and stay applied when the map refreshes. Hide them when there are no rows or loading issues fails. If listing pull requests fails, disable "No PR" and show it as unavailable.
 
 ### Failure Analyses
 
@@ -53,6 +61,8 @@ Items marked with `*` describe external behavior. Items marked with `**` describ
 ### Countermeasures
 
 * Countermeasure rows display the issue number and fields from the `countermeasure` section. Do not display Status, Owner, or Deadline fields.
+* Field names may contain spaces around parentheses, such as `Effect (Effect)`.
+* When an Effect field describes one rating change, such as "The severity is expected to decrease from 9 to 5.", display the resulting rating first, followed by the original text in parentheses. Do not change the issue body. Other text is displayed as written.
 * Countermeasure issues use a `### countermeasure` heading and fields such as:
 
 ```markdown

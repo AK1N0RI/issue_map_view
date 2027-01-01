@@ -16,6 +16,12 @@ Feature: GitHub Issues Map
     When I open the Issues Map
     Then the long cell is 100 pixels wide, clamped to 8 lines, and has the full-text tooltip
 
+  Scenario: Show the resulting rating before a long Effect description
+    Given the repository has Failure Analysis issue 2 and Countermeasure issue 10 linked to it
+    And Countermeasure issue 10 describes a severity change from 9 to 5 after a long text
+    When I open the Issues Map
+    Then the Effect cell starts with the rating 5 and keeps the full text in the tooltip
+
   Scenario: Display the relationship warning when one PR links multiple Countermeasures
     Given the repository has Failure Analysis issue 2 and Countermeasures 10 and 11 linked to it
     And pull request 20 references Failure Analysis 2 and Countermeasures 10 and 11
@@ -33,6 +39,35 @@ Feature: GitHub Issues Map
     Given the repository page does not have a Pull requests navigation tab
     When the content script is loaded there with the Issues Map route active
     Then the Issues Map tab and view are not displayed
+
+  Scenario: Insert the tab between Issues and Pull requests in direct-child navigation
+    Given the repository has no labeled issues or pull requests
+    When I open the Issues Map
+    Then the repository navigation tabs are "Code, Issues, Issues Map, Pull requests"
+
+  Scenario: Insert the tab between Issues and Pull requests in list navigation
+    Given GitHub renders the repository navigation as a list
+    And the repository has no labeled issues or pull requests
+    When I open the Issues Map
+    Then the repository navigation tabs are "Code, Issues, Issues Map, Pull requests, Actions"
+    And the Issues Map tab is styled like the other tabs
+    And only the "Issues Map" tab is selected
+    When I go back to the repository page
+    Then the repository content is visible and the Issues Map is closed
+    And only the "Code" tab is selected
+
+  Scenario Outline: Display the Issues Map when the URL uses different letter case
+    Given GitHub renders the repository navigation as a list
+    And the repository URL is "<path>"
+    And the repository has Failure Analysis issue 2 and Countermeasure issue 10 linked to it
+    And pull request 20 references issues 2 and 10
+    When I open the Issues Map
+    Then the Failure Analysis, Countermeasure, and pull request are shown in one row
+
+    Examples:
+      | path                |
+      | /Octo-Org/demo-repo |
+      | /octo-org/Demo-Repo |
 
   Scenario: Expand one pull request into each issue combination
     Given the repository has Failure Analyses 2 and 4 and Countermeasure 10 linked to both
@@ -161,3 +196,40 @@ Feature: GitHub Issues Map
     And I save without changing the projects
     Then the map shows an issue titled "Updated countermeasure"
     And the Countermeasure numbers are listed as "#10, #11"
+
+  Scenario: Compare RPN before and after a Countermeasure and flag a mismatch
+    Given the repository has rows to review before a design review
+    When I open the Issues Map
+    Then the RPN cells of Failure Analysis 2 are "144" and "60⚠ Calculated: 20"
+    And the RPN cells of Failure Analysis 3 are "144" and "20"
+
+  Scenario: Filter rows that need attention and keep the filter after an edit
+    Given the repository has rows to review before a design review
+    When I open the Issues Map
+    Then the filters show "No countermeasure (1), No PR (3), Rating problems (2)"
+    When I filter by "Rating problems"
+    Then the Failure Analysis numbers are listed as "#2, #4"
+    And the filter result is "Showing 2 of 3 rows"
+    When I filter by "No countermeasure"
+    Then the Failure Analysis numbers are listed as "#4"
+    When I open issue 4 from its number link
+    And I change the issue title to "Updated analysis"
+    And I save without changing the projects
+    Then the map shows an issue titled "Updated analysis"
+    And the filter result is "Showing 1 of 3 rows"
+    When I enter the filter keyword "no such text"
+    Then the map body shows "No rows match the filters."
+    And the filter result is "Showing 0 of 3 rows"
+
+  Scenario: Do not report missing pull requests when they could not be loaded
+    Given the repository has rows to review before a design review
+    And listing pull requests fails
+    When I open the Issues Map without waiting for the summary
+    Then the filters show "No countermeasure (1), No PR (unavailable), Rating problems (2)"
+    And the "No PR" filter is disabled
+
+  Scenario: Keep the empty state when a pull request is linked before the map refreshes
+    Given the repository has no issues in the loaded map
+    When I open the Issues Map
+    And a pull request is linked from the empty map
+    Then the map filters are hidden
