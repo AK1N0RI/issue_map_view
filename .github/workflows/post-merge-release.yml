@@ -2,7 +2,8 @@ name: Post-merge release
 
 # GitHub blocks pull_request_target in public repositories by default, so this runs on the push that
 # a merge creates and looks up the merged pull request. Direct pushes are skipped. The job that runs
-# the merged code has a read-only token.
+# the merged code has a read-only token. Nothing is pushed to the base branch: the release version comes
+# from the latest tag and is stored in a commit that only the new tag points to.
 on:
   push:
     branches: [main, master]
@@ -90,7 +91,7 @@ jobs:
           if-no-files-found: ignore
 
   release:
-    name: Store the submission package
+    name: Publish the submission package
     needs: [find-pull-request, test]
     runs-on: ubuntu-latest
     permissions:
@@ -99,21 +100,21 @@ jobs:
       group: post-merge-release-${{ github.ref_name }}
     env:
       BASE_BRANCH: ${{ github.ref_name }}
-      PR_NUMBER: ${{ needs.find-pull-request.outputs.number }}
     steps:
-      - name: Check out the base branch
+      - name: Check out the tested code
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ env.MERGE_SHA }}
           fetch-depth: 0
 
       - name: Check that the tested code is still current
         id: current
         run: |
-          if git diff --quiet "$MERGE_SHA" HEAD -- . ':(exclude)release'; then
+          git fetch origin "$BASE_BRANCH"
+          if [ "$(git rev-parse FETCH_HEAD)" = "$MERGE_SHA" ]; then
             echo "value=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::$BASE_BRANCH has newer, untested changes. Skipping the package for $MERGE_SHA."
+            echo "::notice::$BASE_BRANCH has a newer commit. Skipping the release for $MERGE_SHA."
           fi
 
       - name: Set up Node.js
@@ -121,6 +122,28 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Tag the release version
+        id: tag
+        if: steps.current.outputs.value == 'true'
+        run: |
+          # A rerun continues with the tag that the earlier attempt created for this merge.
+          tag=$(git for-each-ref --format='%(refname:short) %(parent)' 'refs/tags/v*' \
+            | awk -v sha="$MERGE_SHA" '$2 == sha { print $1; exit }')
+          if [ -n "$tag" ]; then
+            git checkout --quiet "refs/tags/$tag"
+          else
+            mapfile -t tags < <(git tag --list 'v*')
+            version=$(node scripts/set-release-version.mjs . "${tags[@]}")
+            tag="v$version"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit --quiet --allow-empty -m "Release $tag" -- package.json src/manifest.json
+            git tag "$tag"
+            git push origin "refs/tags/$tag"
+          fi
+          node scripts/verify-release-version.mjs "$tag"
+          echo "name=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Package the extension
         if: steps.current.outputs.value == 'true'
@@ -130,62 +153,20 @@ jobs:
           # Fixed timestamps keep the ZIP identical when the extension source has not changed.
           find src -exec touch -d '2000-01-01T00:00:00Z' {} +
           npm run package:extension
-          rm -rf release
-          mkdir release
-          cp dist/issue-map-view-v*.zip dist/SHA256SUMS.txt release/
-
-      - name: Commit the release folder
-        if: steps.current.outputs.value == 'true'
-        run: |
-          git add --all release
-          if git diff --cached --quiet; then
-            echo "The submission package is unchanged."
-            exit 0
-          fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m "Update extension submission package (PR #$PR_NUMBER)"
-          git push origin "HEAD:$BASE_BRANCH"
 
       - name: Publish the package on the Releases page
         if: steps.current.outputs.value == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.name }}
         run: |
-          tag="v$(node -p "require('./src/manifest.json').version")"
-          node scripts/verify-release-version.mjs "$tag"
-          commit=$(git rev-parse HEAD)
-          if ! gh release view "$tag" > /dev/null 2>&1; then
-            gh release create "$tag" release/* --target "$commit" --title "$tag" --generate-notes
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG is already published."
             exit 0
           fi
-          if gh release download "$tag" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/published" \
-            && cmp -s "$RUNNER_TEMP/published/SHA256SUMS.txt" release/SHA256SUMS.txt; then
-            echo "Release $tag already has this package."
-            exit 0
-          fi
-          # The version is not raised when another merge lands during a run, so its release is updated here.
-          gh release upload "$tag" release/* --clobber
-          gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$tag" -f sha="$commit" -F force=true > /dev/null
-          echo "Updated release $tag to $commit."
-
-      - name: Raise the version for the next release
-        if: steps.current.outputs.value == 'true'
-        run: |
-          released=$(git rev-parse HEAD)
-          next=$(node scripts/increment-version.mjs)
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m "Raise the extension version to $next" -- package.json src/manifest.json
-          if git push origin "HEAD:$BASE_BRANCH"; then
-            exit 0
-          fi
-          git fetch origin "$BASE_BRANCH"
-          if [ "$(git rev-parse FETCH_HEAD)" = "$released" ]; then
-            exit 1
-          fi
-          echo "::notice::$BASE_BRANCH has a newer merge. Its run updates this release and raises the version."
+          gh release create "$TAG" dist/issue-map-view-v*.zip dist/SHA256SUMS.txt \
+            --verify-tag --title "$TAG" --generate-notes
 
   report-failure:
     name: Report the test failure

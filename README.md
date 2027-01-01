@@ -53,16 +53,13 @@ For local development, clone or download this repository, open `chrome://extensi
 
 ## Releases
 
-When a pull request is merged into `main`/`master`, the **Post-merge release** workflow tests the merged code. If the tests pass, it stores the submission package in two places:
+When a pull request is merged into `main`/`master`, the **Post-merge release** workflow tests the merged code. If the tests pass, it publishes the submission package on the [Releases page](https://github.com/AK1N0RI/issue_map_view/releases) under the tag `v<version>`.
 
-- the [Releases page](https://github.com/AK1N0RI/issue_map_view/releases), under the tag `v<version>`
-- the `release/` folder of the base branch
+Each release contains `issue-map-view-v<version>.zip`, ready to upload in the Chrome Web Store Developer Dashboard, and `SHA256SUMS.txt` to verify the package. If the tests fail, nothing is published and an issue labeled `bug` is opened with the cause.
 
-Each contains `issue-map-view-v<version>.zip`, ready to upload in the Chrome Web Store Developer Dashboard, and `SHA256SUMS.txt` to verify the package. If the tests fail, both stay unchanged and an issue labeled `bug` is opened with the cause.
+Each merge gets its own release, except that when another commit reaches the base branch before the tests finish, only the newest merge is released. The version is one patch above the latest release tag, such as `1.0.2` after `v1.0.1`. The workflow sets this version in a commit that only the tag points to. It never pushes to the base branch, so branch rules that require pull requests do not block releases, and the version in the base branch does not change.
 
-After publishing, the workflow raises the patch version on the base branch for the next release, such as `1.0.1` to `1.0.2`. Every merged pull request therefore gets its own release, and between merges the source version is one ahead of the latest release. To raise the major or minor version, change it in both `package.json` and `src/manifest.json` in a pull request; the two must match.
-
-The workflow needs permission to push to the base branch, so a branch rule that requires pull requests there will block these updates.
+To raise the major or minor version, change it in both `package.json` and `src/manifest.json` in a pull request; the two must match. The next release uses that version when it is higher than every release tag.
 
 Pull requests and pushes to `main`/`master` run the test suites, extension security checks, and a dependency audit. The security checks reject remotely loaded scripts, inline event handlers, dynamic code evaluation, and overly broad web-accessible resources. They help ensure external scripts or macro-like code cannot be silently injected into the extension package.
 
